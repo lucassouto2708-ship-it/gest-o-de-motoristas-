@@ -14,6 +14,8 @@ const PERFIL = { master: 'Master', gestor: 'Gestor de frota', motorista: 'Motori
 const STATUS = { ativo: 'Ativo', manutencao: 'Em manutenção', inativo: 'Inativo' };
 const mesmoId = (a, b) => String(a) === String(b);
 const isMaster = () => state.user?.perfil === 'master';
+// Ícone da marca (caminhão), no lugar do emoji
+const LOGO = '<svg class="logo" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 5.5h11v10h-11z"/><path d="M13.5 9h4l3.5 3.5v3h-7.5"/><circle cx="6.5" cy="17.5" r="2" fill="currentColor"/><circle cx="17" cy="17.5" r="2" fill="currentColor"/></svg>';
 
 // Filtro de empresa do master (vazio = todas)
 const filtroEmpresa = () => (isMaster() ? sessionStorage.getItem('empresa') || '' : '');
@@ -84,7 +86,7 @@ function modal({ title, body, submitLabel = 'Salvar', danger = false, onSubmit, 
   root.innerHTML = `
     <div class="modal-bg">
       <form class="modal" style="${wide ? 'max-width:760px' : ''}" novalidate>
-        <header><h2>${esc(title)}</h2><button type="button" class="x" data-close>&times;</button></header>
+        <header><h2>${esc(title)}</h2><button type="button" class="x" data-close aria-label="Fechar">&times;</button></header>
         <div class="body"><div class="error" hidden></div>${body}</div>
         <footer>
           <button type="button" class="btn" data-close>${onSubmit ? 'Cancelar' : 'Fechar'}</button>
@@ -143,7 +145,7 @@ function renderSetup() {
   $('#app').innerHTML = `
     <div class="login-wrap">
       <div class="login-card setup">
-        <h1>🚚 Gestão de Frotas</h1>
+        <h1>${LOGO}Gestão de Frotas</h1>
         <p>Falta conectar o site ao seu projeto Supabase.</p>
         <ol>
           <li>Abra o arquivo <code>docs/config.js</code> no repositório.</li>
@@ -161,7 +163,7 @@ function renderLogin(aviso = '') {
   $('#app').innerHTML = `
     <div class="login-wrap">
       <form class="login-card" id="login">
-        <h1>🚚 Gestão de Frotas</h1>
+        <h1>${LOGO}Gestão de Frotas</h1>
         <p>Entre com sua conta para continuar</p>
         <div class="error" ${aviso ? '' : 'hidden'}>${esc(aviso)}</div>
         ${field('E-mail', input('email', '', 'type="email" autocomplete="username" required'))}
@@ -264,7 +266,7 @@ async function render() {
       $('#app').innerHTML = `
         <div class="layout">
           <aside class="sidebar">
-            <div class="brand">🚚 Gestão de Frotas</div>
+            <div class="brand">${LOGO}<span>Gestão de Frotas</span></div>
             <div class="empresa-box"></div>
             <nav class="nav"></nav>
             <div class="me"><div><strong></strong><span class="perfil"></span></div><button class="btn btn-ghost btn-sm" id="sair">Sair</button></div>
@@ -287,11 +289,12 @@ async function render() {
     $('.me strong').textContent = u.nome;
     $('.me .perfil').textContent = PERFIL[u.perfil];
     const main = $('#main');
+    main.setAttribute('aria-busy', 'true');
     try { await ROUTES[key].view(main); }
     catch (e) {
       if (/acesso à plataforma|suspens|Sessão expirada/.test(e.message)) return logout(e.message);
       main.innerHTML = `<div class="error">${esc(e.message)}</div>`;
-    }
+    } finally { main.removeAttribute('aria-busy'); }
   } catch (e) {
     toast(e.message, true);
   } finally {
@@ -340,12 +343,12 @@ async function viewEmpresas(main) {
     <div class="page-head"><div><h1>Empresas</h1><p>Clientes que usam a plataforma. Cada empresa só enxerga os próprios dados.</p></div>
       <button class="btn btn-primary" id="novo">+ Cadastrar empresa</button></div>
     <div class="card"><div class="table-wrap"><table>
-      <thead><tr><th>Empresa</th><th>CNPJ</th><th>Contato</th><th>Gestores</th><th>Motoristas</th><th>Veículos</th><th></th></tr></thead>
+      <thead><tr><th>Empresa</th><th>CNPJ</th><th>Contato</th><th class="num">Gestores</th><th class="num">Motoristas</th><th class="num">Veículos</th><th></th></tr></thead>
       <tbody>${lista.length ? lista.map((e) => `<tr>
         <td><strong>${esc(e.nome)}</strong> ${e.ativo ? '' : '<span class="badge b-danger">Suspensa</span>'}</td>
         <td>${esc(fmtCnpj(e.cnpj))}</td>
         <td>${esc(e.email || '')}<div class="muted small">${esc(e.telefone || '')}</div></td>
-        <td>${e.total_gestores}</td><td>${e.total_motoristas}</td><td>${e.total_veiculos}</td>
+        <td class="num">${e.total_gestores}</td><td class="num">${e.total_motoristas}</td><td class="num">${e.total_veiculos}</td>
         <td class="actions">
           <button class="btn btn-sm" data-eact="ver" data-id="${e.id}">Ver frota</button>
           <button class="btn btn-sm" data-eact="edit" data-id="${e.id}">Editar</button>
@@ -400,7 +403,7 @@ async function viewVeiculos(main) {
     <div class="card">
       <div class="toolbar"><input id="busca" placeholder="Buscar por placa, modelo ou motorista…"></div>
       <div class="table-wrap"><table>
-        <thead><tr><th>Placa</th><th>Veículo</th><th>Status</th><th>Motorista responsável</th>${colEmpresa ? '<th>Empresa</th>' : ''}<th>KM</th><th></th></tr></thead>
+        <thead><tr><th>Placa</th><th>Veículo</th><th>Status</th><th>Motorista responsável</th>${colEmpresa ? '<th>Empresa</th>' : ''}<th class="num">KM</th><th></th></tr></thead>
         <tbody>${veiculos.length ? veiculos.map((v) => `
           <tr data-busca="${esc((v.placa + ' ' + v.marca + ' ' + v.modelo + ' ' + (v.motorista_nome || '') + ' ' + (v.empresa_nome || '')).toLowerCase())}">
             <td>${placa(v.placa)}</td>
@@ -408,7 +411,7 @@ async function viewVeiculos(main) {
             <td>${statusBadge(v.status)}</td>
             <td>${v.motorista_nome ? `${esc(v.motorista_nome)}${cnhBadge(v.motorista_cnh_validade)}<div class="muted small">desde ${fmtData(v.responsavel_desde)}</div>` : '<span class="badge b-danger">Sem motorista</span>'}</td>
             ${colEmpresa ? `<td>${esc(v.empresa_nome)}</td>` : ''}
-            <td>${fmtKm(v.km)}</td>
+            <td class="num">${fmtKm(v.km)}</td>
             <td class="actions">
               <button class="btn btn-sm" data-act="motorista" data-id="${v.id}">Trocar motorista</button>
               <button class="btn btn-sm" data-act="hist" data-id="${v.id}">Histórico</button>
