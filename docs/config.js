@@ -8,6 +8,6 @@
 //    NUNCA coloque aqui a chave "service_role" / "secret".
 // =====================================================================
 window.APP_CONFIG = {
-  SUPABASE_URL: '',
-  SUPABASE_KEY: '',
+  SUPABASE_URL: 'https://ryrzejynzygzclgncjem.supabase.co',
+  SUPABASE_KEY: 'sb_publishable_2APGQ_CfZMBdD4lsCmAAPA_4ndFpDG3',
 };
