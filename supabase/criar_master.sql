@@ -9,7 +9,7 @@ insert into public.usuarios (id, nome, email, perfil)
 select id, 'SEU NOME AQUI', email, 'master'
 from auth.users
 where lower(email) = lower('seu-email@exemplo.com')
-on conflict (id) do update set perfil = 'master', ativo = true, gestor_id = null;
+on conflict (id) do update set perfil = 'master', ativo = true, empresa_id = null;
 
 -- Deve mostrar 1 linha com perfil = master. Se vier vazio, o e-mail não existe em Authentication > Users.
 select id, nome, email, perfil from public.usuarios where perfil = 'master';

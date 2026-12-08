@@ -7,12 +7,18 @@ const sb = configurado
   : null;
 
 // ------------------------------------------------------------------ estado e utilidades
-const state = { user: null };
+const state = { user: null, empresa: null, empresas: [] };
 const $ = (sel, root = document) => root.querySelector(sel);
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const PERFIL = { master: 'Master', gestor: 'Gestor de frota', motorista: 'Motorista' };
 const STATUS = { ativo: 'Ativo', manutencao: 'Em manutenção', inativo: 'Inativo' };
 const mesmoId = (a, b) => String(a) === String(b);
+const isMaster = () => state.user?.perfil === 'master';
+
+// Filtro de empresa do master (vazio = todas)
+const filtroEmpresa = () => (isMaster() ? sessionStorage.getItem('empresa') || '' : '');
+const nomeEmpresaFiltro = () => state.empresas.find((e) => mesmoId(e.id, filtroEmpresa()))?.nome;
+const comFiltroEmpresa = (consulta) => (filtroEmpresa() ? consulta.eq('empresa_id', filtroEmpresa()) : consulta);
 
 function fmtData(s, comHora = false) {
   if (!s) return '—';
@@ -21,6 +27,7 @@ function fmtData(s, comHora = false) {
   return comHora ? d.toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }) : d.toLocaleDateString('pt-BR');
 }
 const fmtKm = (n) => (Number(n) || 0).toLocaleString('pt-BR') + ' km';
+const fmtCnpj = (c) => (c && c.length === 14 ? c.replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/, '$1.$2.$3/$4-$5') : c || '—');
 const placa = (p) => `<span class="placa">${esc(p && p.length === 7 ? p.slice(0, 3) + '-' + p.slice(3) : p)}</span>`;
 const statusBadge = (s) => `<span class="badge b-${esc(s)}">${esc(STATUS[s] || s)}</span>`;
 function cnhBadge(validade) {
@@ -115,6 +122,22 @@ const input = (name, value = '', attrs = '') => `<input name="${name}" value="${
 const select = (name, options, value = '', attrs = '') =>
   `<select name="${name}" ${attrs}>${options.map(([v, l]) => `<option value="${esc(v)}" ${mesmoId(v, value) ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
 
+// Empresas ativas (para os formulários do master)
+const empresasAtivas = () => state.empresas.filter((e) => e.ativo);
+// Campo "Empresa" dos formulários do master; o padrão é a empresa do filtro
+function campoEmpresa(valor, attrs = '') {
+  const lista = empresasAtivas();
+  const atual = valor || filtroEmpresa() || lista[0]?.id || '';
+  return field('Empresa', select('empresa_id', lista.map((e) => [e.id, e.nome]), atual, attrs), { req: true });
+}
+function exigirEmpresas() {
+  if (isMaster() && !empresasAtivas().length) {
+    toast('Cadastre uma empresa primeiro (menu Empresas).', true);
+    return false;
+  }
+  return true;
+}
+
 // ------------------------------------------------------------------ configuração pendente
 function renderSetup() {
   $('#app').innerHTML = `
@@ -155,26 +178,28 @@ function renderLogin(aviso = '') {
     if (error) {
       btn.disabled = false;
       err.textContent = /invalid login/i.test(error.message) ? 'E-mail ou senha inválidos'
-        : /banned/i.test(error.message) ? 'Usuário desativado. Fale com o gestor ou o master.'
+        : /banned/i.test(error.message) ? 'Usuário desativado. Fale com o gestor da sua empresa.'
         : /not confirmed/i.test(error.message) ? 'E-mail ainda não confirmado no Supabase.'
         : mensagemErro(error);
       err.hidden = false;
       return;
     }
     state.user = null;
+    sessionStorage.removeItem('empresa');
     location.hash = '';
     render();
   };
 }
 
 async function logout(aviso = '') {
-  state.user = null;
+  state.user = null; state.empresa = null; state.empresas = [];
+  sessionStorage.removeItem('empresa');
   await sb.auth.signOut().catch(() => {});
   location.hash = '';
   renderLogin(aviso);
 }
 
-// Carrega o cadastro (perfil) do usuário logado
+// Carrega o cadastro (perfil) do usuário logado e a empresa dele
 async function carregarUsuario() {
   const { data: { session } } = await sb.auth.getSession();
   if (!session) return null;
@@ -184,8 +209,16 @@ async function carregarUsuario() {
     return undefined;
   }
   if (!u.ativo) {
-    await logout('Usuário desativado. Fale com o gestor ou o master.');
+    await logout('Usuário desativado. Fale com o gestor da sua empresa.');
     return undefined;
+  }
+  if (u.perfil !== 'master') {
+    const e = await q(sb.from('empresas').select('id,nome,ativo').eq('id', u.empresa_id).maybeSingle());
+    if (!e || !e.ativo) {
+      await logout(`O acesso da empresa ${e?.nome || ''} está suspenso. Fale com o responsável pela plataforma.`);
+      return undefined;
+    }
+    state.empresa = e;
   }
   return u;
 }
@@ -193,6 +226,7 @@ async function carregarUsuario() {
 // ------------------------------------------------------------------ rotas
 const ROUTES = {
   painel:        { label: 'Painel',       perfis: ['master', 'gestor'],              view: viewPainel },
+  empresas:      { label: 'Empresas',     perfis: ['master'],                        view: viewEmpresas },
   veiculos:      { label: 'Veículos',     perfis: ['master', 'gestor'],              view: viewVeiculos },
   gestores:      { label: 'Gestores',     perfis: ['master'],                        view: viewGestores },
   motoristas:    { label: 'Motoristas',   perfis: ['master', 'gestor'],              view: viewMotoristas },
@@ -202,10 +236,12 @@ const ROUTES = {
   conta:         { label: 'Minha conta',  perfis: ['master', 'gestor', 'motorista'], view: viewConta },
 };
 
+// Se pedirem para redesenhar enquanto já está redesenhando, redesenha de novo no fim
 let renderizando = false;
+let renderPendente = false;
 async function render() {
   if (!sb) return renderSetup();
-  if (renderizando) return;
+  if (renderizando) { renderPendente = true; return; }
   renderizando = true;
   try {
     if (!state.user) {
@@ -216,6 +252,10 @@ async function render() {
       state.user = u;
     }
     const u = state.user;
+    if (isMaster()) {
+      state.empresas = await q(sb.from('vw_empresas').select('*').order('nome'));
+      if (filtroEmpresa() && !state.empresas.some((e) => mesmoId(e.id, filtroEmpresa()))) sessionStorage.removeItem('empresa');
+    }
     const allowed = Object.entries(ROUTES).filter(([, r]) => r.perfis.includes(u.perfil));
     let key = location.hash.replace(/^#\//, '');
     if (!allowed.some(([k]) => k === key)) key = allowed[0][0];
@@ -225,6 +265,7 @@ async function render() {
         <div class="layout">
           <aside class="sidebar">
             <div class="brand">🚚 Gestão de Frotas</div>
+            <div class="empresa-box"></div>
             <nav class="nav"></nav>
             <div class="me"><div><strong></strong><span class="perfil"></span></div><button class="btn btn-ghost btn-sm" id="sair">Sair</button></div>
           </aside>
@@ -232,74 +273,141 @@ async function render() {
         </div>`;
       $('#sair').onclick = () => logout();
     }
+    // Master escolhe a empresa que quer ver; os demais veem o nome da própria
+    const box = $('.empresa-box');
+    if (isMaster()) {
+      box.innerHTML = `<label>Empresa</label>${select('filtro-empresa',
+        [['', 'Todas as empresas'], ...state.empresas.map((e) => [e.id, e.nome + (e.ativo ? '' : ' (suspensa)')])],
+        filtroEmpresa(), 'id="filtro-empresa"')}`;
+      $('#filtro-empresa').onchange = (e) => { sessionStorage.setItem('empresa', e.target.value); render(); };
+    } else {
+      box.innerHTML = `<label>Empresa</label><div class="empresa-nome">${esc(state.empresa?.nome)}</div>`;
+    }
     $('.nav').innerHTML = allowed.map(([k, r]) => `<a href="#/${k}" class="${k === key ? 'active' : ''}">${r.label}</a>`).join('');
     $('.me strong').textContent = u.nome;
     $('.me .perfil').textContent = PERFIL[u.perfil];
     const main = $('#main');
     try { await ROUTES[key].view(main); }
     catch (e) {
-      if (/acesso à plataforma|Sessão expirada/.test(e.message)) return logout(e.message);
+      if (/acesso à plataforma|suspens|Sessão expirada/.test(e.message)) return logout(e.message);
       main.innerHTML = `<div class="error">${esc(e.message)}</div>`;
     }
+  } catch (e) {
+    toast(e.message, true);
   } finally {
     renderizando = false;
+    if (renderPendente) { renderPendente = false; render(); }
   }
 }
 window.addEventListener('hashchange', render);
 
+// Subtítulo das páginas do master conforme o filtro
+const escopo = (tudo, empresa) => (isMaster() ? (nomeEmpresaFiltro() ? empresa.replace('%', nomeEmpresaFiltro()) : tudo) : empresa.replace('%', state.empresa?.nome || 'sua empresa'));
+
 // ------------------------------------------------------------------ painel
 async function viewPainel(main) {
-  const p = await rpc('painel');
-  const isMaster = state.user.perfil === 'master';
+  const p = await rpc('painel', { p_empresa: filtroEmpresa() || null });
+  const master = isMaster();
   main.innerHTML = `
-    <div class="page-head"><div><h1>Painel</h1><p>${isMaster ? 'Visão geral de todas as frotas' : 'Visão geral da sua frota'}</p></div>
+    <div class="page-head"><div><h1>Painel</h1><p>${escopo('Visão geral de todas as empresas', 'Frota de %')}</p></div>
       <button class="btn btn-primary" id="novo">+ Cadastrar veículo</button></div>
     <div class="stats">
+      ${master && !filtroEmpresa() ? `<div class="stat"><div class="label">Empresas ativas</div><div class="value">${p.empresas}</div></div>` : ''}
       <div class="stat"><div class="label">Veículos na frota</div><div class="value">${p.veiculos}</div></div>
       <div class="stat ${p.sem_motorista ? 'alert' : ''}"><div class="label">Sem motorista responsável</div><div class="value">${p.sem_motorista}</div></div>
       <div class="stat ${p.em_manutencao ? 'warn' : ''}"><div class="label">Em manutenção</div><div class="value">${p.em_manutencao}</div></div>
       <div class="stat"><div class="label">Motoristas ativos</div><div class="value">${p.motoristas}</div></div>
       <div class="stat"><div class="label">Motoristas sem veículo</div><div class="value">${p.motoristas_livres}</div></div>
-      ${isMaster ? `<div class="stat"><div class="label">Gestores de frota</div><div class="value">${p.gestores}</div></div>` : ''}
+      <div class="stat"><div class="label">Gestores</div><div class="value">${p.gestores}</div></div>
     </div>
     <div class="grid-2">
       <div class="card"><h2>CNH vencida ou vencendo (30 dias)</h2>
         ${p.cnh_alerta.length ? `<ul class="list-plain">${p.cnh_alerta.map((m) => `<li>${esc(m.nome)} — ${fmtData(m.cnh_validade)}${cnhBadge(m.cnh_validade)}</li>`).join('')}</ul>` : '<div class="muted">Nenhum alerta.</div>'}
       </div>
-      ${isMaster ? `<div class="card"><h2>Últimas ações</h2>
-        ${p.ultimas_acoes.length ? `<ul class="list-plain">${p.ultimas_acoes.map((a) => `<li><strong>${esc(a.usuario_nome || '—')}</strong> ${esc(a.acao)}<div class="muted small">${fmtData(a.criado_em, true)}</div></li>`).join('')}</ul>` : '<div class="muted">Nada ainda. Comece cadastrando um gestor de frota em <a href="#/gestores">Gestores</a>.</div>'}
+      ${master ? `<div class="card"><h2>Últimas ações</h2>
+        ${p.ultimas_acoes.length ? `<ul class="list-plain">${p.ultimas_acoes.map((a) => `<li><strong>${esc(a.usuario_nome || '—')}</strong> ${esc(a.acao)}
+            <div class="muted small">${fmtData(a.criado_em, true)}${a.empresa_nome ? ' · ' + esc(a.empresa_nome) : ''}</div></li>`).join('')}</ul>`
+          : '<div class="muted">Nada ainda. Comece cadastrando uma empresa em <a href="#/empresas">Empresas</a>.</div>'}
         <div style="margin-top:10px"><a href="#/auditoria">Ver auditoria completa →</a></div></div>` : ''}
     </div>`;
   $('#novo').onclick = () => formVeiculo();
 }
 
-// ------------------------------------------------------------------ veículos
-const listarGestores = () =>
-  q(sb.from('vw_usuarios').select('id,nome').eq('perfil', 'gestor').eq('ativo', true).order('nome'));
-
-async function viewVeiculos(main) {
-  const isMaster = state.user.perfil === 'master';
-  const filtroGestor = sessionStorage.getItem('filtroGestor') || '';
-  let consulta = sb.from('vw_veiculos').select('*').is('removido_em', null).order('placa');
-  if (isMaster && filtroGestor) consulta = consulta.eq('gestor_id', filtroGestor);
-  const [veiculos, gestores] = await Promise.all([q(consulta), isMaster ? listarGestores() : Promise.resolve([])]);
+// ------------------------------------------------------------------ empresas (master)
+async function viewEmpresas(main) {
+  const lista = state.empresas;
   main.innerHTML = `
-    <div class="page-head"><div><h1>Veículos</h1><p>${veiculos.length} veículo(s) na frota</p></div>
+    <div class="page-head"><div><h1>Empresas</h1><p>Clientes que usam a plataforma. Cada empresa só enxerga os próprios dados.</p></div>
+      <button class="btn btn-primary" id="novo">+ Cadastrar empresa</button></div>
+    <div class="card"><div class="table-wrap"><table>
+      <thead><tr><th>Empresa</th><th>CNPJ</th><th>Contato</th><th>Gestores</th><th>Motoristas</th><th>Veículos</th><th></th></tr></thead>
+      <tbody>${lista.length ? lista.map((e) => `<tr>
+        <td><strong>${esc(e.nome)}</strong> ${e.ativo ? '' : '<span class="badge b-danger">Suspensa</span>'}</td>
+        <td>${esc(fmtCnpj(e.cnpj))}</td>
+        <td>${esc(e.email || '')}<div class="muted small">${esc(e.telefone || '')}</div></td>
+        <td>${e.total_gestores}</td><td>${e.total_motoristas}</td><td>${e.total_veiculos}</td>
+        <td class="actions">
+          <button class="btn btn-sm" data-eact="ver" data-id="${e.id}">Ver frota</button>
+          <button class="btn btn-sm" data-eact="edit" data-id="${e.id}">Editar</button>
+          ${e.ativo ? `<button class="btn btn-sm btn-danger" data-eact="off" data-id="${e.id}">Suspender</button>`
+                    : `<button class="btn btn-sm" data-eact="on" data-id="${e.id}">Reativar</button>`}
+        </td></tr>`).join('') : '<tr><td colspan="7" class="empty">Nenhuma empresa cadastrada. Clique em “Cadastrar empresa”.</td></tr>'}
+      </tbody></table></div></div>`;
+  $('#novo').onclick = () => formEmpresa();
+  main.querySelectorAll('[data-eact]').forEach((b) => (b.onclick = async () => {
+    const e = lista.find((x) => mesmoId(x.id, b.dataset.id));
+    if (b.dataset.eact === 'ver') { sessionStorage.setItem('empresa', e.id); location.hash = '#/veiculos'; return; }
+    if (b.dataset.eact === 'edit') return formEmpresa(e);
+    if (b.dataset.eact === 'off') {
+      return modal({
+        title: `Suspender ${e.nome}`, danger: true, submitLabel: 'Suspender',
+        body: `<p>Todos os usuários da <strong>${esc(e.nome)}</strong> (gestores e motoristas) perdem o acesso na hora. Os dados ficam guardados e você pode reativar depois.</p>`,
+        onSubmit: async () => { await rpc('definir_status_empresa', { p_id: e.id, p_ativo: false }); return 'Empresa suspensa'; },
+      });
+    }
+    b.disabled = true;
+    try { await rpc('definir_status_empresa', { p_id: e.id, p_ativo: true }); toast('Empresa reativada'); render(); }
+    catch (ex) { toast(ex.message, true); b.disabled = false; }
+  }));
+}
+
+function formEmpresa(e = null) {
+  modal({
+    title: e ? `Editar ${e.nome}` : 'Cadastrar empresa',
+    body: `
+      ${field('Nome da empresa', input('nome', e?.nome, 'required'), { req: true })}
+      ${field('CNPJ', input('cnpj', e?.cnpj ? fmtCnpj(e.cnpj) : '', 'placeholder="00.000.000/0000-00"'))}
+      <div class="row">
+        ${field('E-mail de contato', input('email', e?.email, 'type="email"'))}
+        ${field('Telefone', input('telefone', e?.telefone))}
+      </div>
+      ${!e ? '<div class="notice">Depois de cadastrar, crie o gestor da empresa em <b>Gestores</b>. Ele vai cadastrar os carros e motoristas.</div>' : ''}`,
+    onSubmit: async (d) => {
+      await rpc('salvar_empresa', { p_id: e ? e.id : null, p: d });
+      return e ? 'Empresa atualizada' : 'Empresa cadastrada';
+    },
+  });
+}
+
+// ------------------------------------------------------------------ veículos
+async function viewVeiculos(main) {
+  const master = isMaster();
+  const veiculos = await q(comFiltroEmpresa(sb.from('vw_veiculos').select('*').is('removido_em', null)).order('placa'));
+  const colEmpresa = master && !filtroEmpresa();
+  main.innerHTML = `
+    <div class="page-head"><div><h1>Veículos</h1><p>${veiculos.length} veículo(s) · ${escopo('todas as empresas', '%')}</p></div>
       <button class="btn btn-primary" id="novo">+ Cadastrar veículo</button></div>
     <div class="card">
-      <div class="toolbar">
-        <input id="busca" placeholder="Buscar por placa, modelo ou motorista…">
-        ${isMaster ? select('fg', [['', 'Todos os gestores'], ...gestores.map((g) => [g.id, g.nome])], filtroGestor, 'id="fg"') : ''}
-      </div>
+      <div class="toolbar"><input id="busca" placeholder="Buscar por placa, modelo ou motorista…"></div>
       <div class="table-wrap"><table>
-        <thead><tr><th>Placa</th><th>Veículo</th><th>Status</th><th>Motorista responsável</th>${isMaster ? '<th>Gestor</th>' : ''}<th>KM</th><th></th></tr></thead>
+        <thead><tr><th>Placa</th><th>Veículo</th><th>Status</th><th>Motorista responsável</th>${colEmpresa ? '<th>Empresa</th>' : ''}<th>KM</th><th></th></tr></thead>
         <tbody>${veiculos.length ? veiculos.map((v) => `
-          <tr data-busca="${esc((v.placa + ' ' + v.marca + ' ' + v.modelo + ' ' + (v.motorista_nome || '')).toLowerCase())}">
+          <tr data-busca="${esc((v.placa + ' ' + v.marca + ' ' + v.modelo + ' ' + (v.motorista_nome || '') + ' ' + (v.empresa_nome || '')).toLowerCase())}">
             <td>${placa(v.placa)}</td>
             <td><strong>${esc(v.marca)} ${esc(v.modelo)}</strong><div class="muted small">${esc(v.ano || '')} ${esc(v.cor || '')}</div></td>
             <td>${statusBadge(v.status)}</td>
             <td>${v.motorista_nome ? `${esc(v.motorista_nome)}${cnhBadge(v.motorista_cnh_validade)}<div class="muted small">desde ${fmtData(v.responsavel_desde)}</div>` : '<span class="badge b-danger">Sem motorista</span>'}</td>
-            ${isMaster ? `<td>${esc(v.gestor_nome)}</td>` : ''}
+            ${colEmpresa ? `<td>${esc(v.empresa_nome)}</td>` : ''}
             <td>${fmtKm(v.km)}</td>
             <td class="actions">
               <button class="btn btn-sm" data-act="motorista" data-id="${v.id}">Trocar motorista</button>
@@ -315,31 +423,29 @@ async function viewVeiculos(main) {
     const t = e.target.value.toLowerCase();
     main.querySelectorAll('tbody tr[data-busca]').forEach((tr) => (tr.hidden = !tr.dataset.busca.includes(t)));
   };
-  if ($('#fg')) $('#fg').onchange = (e) => { sessionStorage.setItem('filtroGestor', e.target.value); render(); };
   main.querySelectorAll('[data-act]').forEach((b) => (b.onclick = () => {
     const v = veiculos.find((x) => mesmoId(x.id, b.dataset.id));
     ({ motorista: formTrocarMotorista, hist: verHistorico, edit: formVeiculo, del: removerVeiculo })[b.dataset.act](v);
   }));
 }
 
-// Motoristas ativos da equipe de um gestor que não têm veículo (inclui o atual do veículo, se houver)
-async function opcoesMotorista(gestorId, veiculo) {
+// Motoristas ativos de uma empresa que não têm veículo (inclui o atual do veículo, se houver)
+async function opcoesMotorista(empresaId, veiculo) {
   const lista = await q(sb.from('vw_usuarios').select('*')
-    .eq('perfil', 'motorista').eq('gestor_id', gestorId).eq('ativo', true).order('nome'));
+    .eq('perfil', 'motorista').eq('empresa_id', empresaId).eq('ativo', true).order('nome'));
   return lista.filter((m) => !m.veiculo_id || (veiculo && mesmoId(m.veiculo_id, veiculo.id)));
 }
 const motoristaOptions = (lista) =>
-  [['', lista.length ? 'Selecione o motorista…' : 'Nenhum motorista disponível'],
+  [['', lista.length ? 'Selecione o motorista…' : 'Nenhum motorista disponível nesta empresa'],
     ...lista.map((m) => [m.id, m.nome + (m.cnh_categoria ? ` (CNH ${m.cnh_categoria})` : '')])];
 
 async function formVeiculo(v = null) {
   try {
-    const isMaster = state.user.perfil === 'master';
-    const gestores = isMaster ? await listarGestores() : [];
-    if (isMaster && !gestores.length) return toast('Cadastre um gestor de frota primeiro (menu Gestores).', true);
-    const gestorInicial = v ? v.gestor_id : (isMaster ? gestores[0].id : state.user.id);
-    const motoristas = await opcoesMotorista(gestorInicial, v);
-    if (!v && !motoristas.length && !isMaster) {
+    if (!v && !exigirEmpresas()) return;
+    const master = isMaster();
+    const empresaInicial = v ? v.empresa_id : (master ? (filtroEmpresa() || empresasAtivas()[0].id) : state.user.empresa_id);
+    const motoristas = await opcoesMotorista(empresaInicial, v);
+    if (!v && !motoristas.length && !master) {
       return toast('Não há motorista disponível. Cadastre um motorista antes de cadastrar o veículo.', true);
     }
     const anoMax = new Date().getFullYear() + 1;
@@ -347,6 +453,7 @@ async function formVeiculo(v = null) {
       title: v ? `Editar veículo ${v.placa}` : 'Cadastrar veículo',
       body: `
         ${!v ? '<div class="notice">Todo veículo precisa de um motorista responsável designado.</div>' : ''}
+        ${master ? campoEmpresa(empresaInicial, 'id="sel-empresa"') : ''}
         <div class="row">
           ${field('Placa', input('placa', v?.placa, 'required maxlength="8" placeholder="ABC1D23" style="text-transform:uppercase"'), { req: true })}
           ${field('Status', select('status', Object.entries(STATUS), v?.status || 'ativo'))}
@@ -363,10 +470,9 @@ async function formVeiculo(v = null) {
           ${field('RENAVAM', input('renavam', v?.renavam))}
           ${field('Quilometragem', input('km', v?.km ?? 0, 'type="number" min="0"'))}
         </div>
-        ${isMaster ? field('Gestor de frota', select('gestor_id', gestores.map((g) => [g.id, g.nome]), gestorInicial, 'id="sel-gestor"'), { req: true }) : ''}
         <div id="campo-motorista" ${v ? 'hidden' : ''}>
           ${field('Motorista responsável', select('motorista_id', motoristaOptions(motoristas), '', 'id="sel-motorista"'),
-            { req: true, hint: 'Somente motoristas da equipe do gestor que ainda não têm veículo.' })}
+            { req: true, hint: v ? 'O veículo vai mudar de empresa: escolha um motorista da nova empresa.' : 'Somente motoristas da empresa que ainda não têm veículo.' })}
         </div>`,
       onSubmit: async (d) => {
         if (v) {
@@ -377,20 +483,20 @@ async function formVeiculo(v = null) {
         return 'Veículo cadastrado';
       },
     });
-    const selG = $('#sel-gestor', form);
-    if (selG) selG.onchange = async () => {
-      const lista = await opcoesMotorista(selG.value, v);
+    const selE = $('#sel-empresa', form);
+    if (selE) selE.onchange = async () => {
+      const lista = await opcoesMotorista(selE.value, v);
       $('#sel-motorista', form).innerHTML = motoristaOptions(lista).map(([val, l]) => `<option value="${esc(val)}">${esc(l)}</option>`).join('');
-      // Na edição, o campo só aparece se o veículo muda de gestor (precisa de responsável da nova equipe)
-      if (v) $('#campo-motorista', form).hidden = mesmoId(selG.value, v.gestor_id);
+      // Na edição, o campo só aparece se o veículo muda de empresa
+      if (v) $('#campo-motorista', form).hidden = mesmoId(selE.value, v.empresa_id);
     };
   } catch (e) { toast(e.message, true); }
 }
 
 async function formTrocarMotorista(v) {
   try {
-    const lista = (await opcoesMotorista(v.gestor_id, null)).filter((m) => !mesmoId(m.id, v.motorista_id));
-    if (!lista.length) return toast('Não há outro motorista disponível nesta equipe. Cadastre um novo motorista primeiro.', true);
+    const lista = (await opcoesMotorista(v.empresa_id, null)).filter((m) => !mesmoId(m.id, v.motorista_id));
+    if (!lista.length) return toast('Não há outro motorista disponível nesta empresa. Cadastre um novo motorista primeiro.', true);
     modal({
       title: `Motorista responsável — ${v.placa}`,
       body: `
@@ -433,14 +539,14 @@ function removerVeiculo(v) {
 }
 
 async function viewRemovidos(main) {
-  const lista = await q(sb.from('vw_veiculos').select('*').not('removido_em', 'is', null).order('removido_em', { ascending: false }));
-  const isMaster = state.user.perfil === 'master';
+  const lista = await q(comFiltroEmpresa(sb.from('vw_veiculos').select('*').not('removido_em', 'is', null)).order('removido_em', { ascending: false }));
+  const colEmpresa = isMaster() && !filtroEmpresa();
   main.innerHTML = `
-    <div class="page-head"><div><h1>Veículos removidos</h1><p>Veículos que já saíram da frota</p></div></div>
+    <div class="page-head"><div><h1>Veículos removidos</h1><p>Veículos que já saíram da frota · ${escopo('todas as empresas', '%')}</p></div></div>
     <div class="card"><div class="table-wrap"><table>
-      <thead><tr><th>Placa</th><th>Veículo</th>${isMaster ? '<th>Gestor</th>' : ''}<th>Removido em</th><th>Por</th><th>Motivo</th><th></th></tr></thead>
+      <thead><tr><th>Placa</th><th>Veículo</th>${colEmpresa ? '<th>Empresa</th>' : ''}<th>Removido em</th><th>Por</th><th>Motivo</th><th></th></tr></thead>
       <tbody>${lista.length ? lista.map((v) => `<tr><td>${placa(v.placa)}</td><td>${esc(v.marca)} ${esc(v.modelo)}</td>
-        ${isMaster ? `<td>${esc(v.gestor_nome)}</td>` : ''}<td>${fmtData(v.removido_em, true)}</td><td>${esc(v.removido_por_nome || '—')}</td>
+        ${colEmpresa ? `<td>${esc(v.empresa_nome)}</td>` : ''}<td>${fmtData(v.removido_em, true)}</td><td>${esc(v.removido_por_nome || '—')}</td>
         <td class="muted">${esc(v.motivo_remocao || '')}</td><td class="actions"><button class="btn btn-sm" data-id="${v.id}">Histórico</button></td></tr>`).join('')
         : '<tr><td colspan="7" class="empty">Nenhum veículo removido.</td></tr>'}</tbody></table></div></div>`;
   main.querySelectorAll('[data-id]').forEach((b) => (b.onclick = () => verHistorico(lista.find((v) => mesmoId(v.id, b.dataset.id)))));
@@ -448,7 +554,7 @@ async function viewRemovidos(main) {
 
 // ------------------------------------------------------------------ usuários
 async function listarUsuarios(perfil, inativos) {
-  let c = sb.from('vw_usuarios').select('*').eq('perfil', perfil);
+  let c = comFiltroEmpresa(sb.from('vw_usuarios').select('*').eq('perfil', perfil));
   if (!inativos) c = c.eq('ativo', true);
   return q(c.order('ativo', { ascending: false }).order('nome'));
 }
@@ -456,17 +562,19 @@ async function listarUsuarios(perfil, inativos) {
 async function viewGestores(main) {
   const mostrarInativos = sessionStorage.getItem('inativosG') === '1';
   const lista = await listarUsuarios('gestor', mostrarInativos);
+  const colEmpresa = !filtroEmpresa();
   main.innerHTML = `
-    <div class="page-head"><div><h1>Gestores de frota</h1><p>Quem cadastra veículos e designa motoristas</p></div>
+    <div class="page-head"><div><h1>Gestores de frota</h1><p>Quem cadastra veículos e motoristas de cada empresa · ${escopo('todas as empresas', '%')}</p></div>
       <button class="btn btn-primary" id="novo">+ Cadastrar gestor</button></div>
     <div class="card">
       <div class="toolbar"><label><input type="checkbox" id="inat" style="width:auto" ${mostrarInativos ? 'checked' : ''}> Mostrar desativados</label></div>
       <div class="table-wrap"><table>
-      <thead><tr><th>Nome</th><th>E-mail (login)</th><th>Telefone</th><th>Veículos</th><th>Motoristas</th><th></th></tr></thead>
+      <thead><tr><th>Nome</th>${colEmpresa ? '<th>Empresa</th>' : ''}<th>E-mail (login)</th><th>Telefone</th><th></th></tr></thead>
       <tbody>${lista.length ? lista.map((g) => `<tr>
         <td><strong>${esc(g.nome)}</strong> ${g.ativo ? '' : '<span class="badge b-off">Desativado</span>'}</td>
-        <td>${esc(g.email)}</td><td>${esc(g.telefone || '—')}</td><td>${g.total_veiculos}</td><td>${g.total_motoristas}</td>
-        <td class="actions">${acoesUsuario(g)}</td></tr>`).join('') : '<tr><td colspan="6" class="empty">Nenhum gestor cadastrado. Clique em “Cadastrar gestor”.</td></tr>'}
+        ${colEmpresa ? `<td>${esc(g.empresa_nome)}</td>` : ''}
+        <td>${esc(g.email)}</td><td>${esc(g.telefone || '—')}</td>
+        <td class="actions">${acoesUsuario(g)}</td></tr>`).join('') : '<tr><td colspan="5" class="empty">Nenhum gestor cadastrado. Clique em “Cadastrar gestor”.</td></tr>'}
       </tbody></table></div></div>`;
   $('#novo').onclick = () => formUsuario('gestor');
   $('#inat').onchange = (e) => { sessionStorage.setItem('inativosG', e.target.checked ? '1' : ''); render(); };
@@ -474,11 +582,11 @@ async function viewGestores(main) {
 }
 
 async function viewMotoristas(main) {
-  const isMaster = state.user.perfil === 'master';
+  const colEmpresa = isMaster() && !filtroEmpresa();
   const mostrarInativos = sessionStorage.getItem('inativosM') === '1';
   const lista = await listarUsuarios('motorista', mostrarInativos);
   main.innerHTML = `
-    <div class="page-head"><div><h1>Motoristas</h1><p>${lista.filter((m) => m.ativo).length} motorista(s) ativo(s)</p></div>
+    <div class="page-head"><div><h1>Motoristas</h1><p>${lista.filter((m) => m.ativo).length} motorista(s) ativo(s) · ${escopo('todas as empresas', '%')}</p></div>
       <button class="btn btn-primary" id="novo">+ Cadastrar motorista</button></div>
     <div class="card">
       <div class="toolbar">
@@ -486,13 +594,13 @@ async function viewMotoristas(main) {
         <label><input type="checkbox" id="inat" style="width:auto" ${mostrarInativos ? 'checked' : ''}> Mostrar desativados</label>
       </div>
       <div class="table-wrap"><table>
-      <thead><tr><th>Nome</th><th>Contato</th><th>CNH</th>${isMaster ? '<th>Gestor</th>' : ''}<th>Veículo sob responsabilidade</th><th></th></tr></thead>
-      <tbody>${lista.length ? lista.map((m) => `<tr data-busca="${esc((m.nome + ' ' + m.email + ' ' + (m.veiculo_placa || '')).toLowerCase())}">
+      <thead><tr><th>Nome</th><th>Contato</th><th>CNH</th>${colEmpresa ? '<th>Empresa</th>' : ''}<th>Veículo sob responsabilidade</th><th></th></tr></thead>
+      <tbody>${lista.length ? lista.map((m) => `<tr data-busca="${esc((m.nome + ' ' + m.email + ' ' + (m.veiculo_placa || '') + ' ' + (m.empresa_nome || '')).toLowerCase())}">
         <td><strong>${esc(m.nome)}</strong> ${m.ativo ? '' : '<span class="badge b-off">Desativado</span>'}</td>
         <td>${esc(m.email)}<div class="muted small">${esc(m.telefone || '')}</div></td>
         <td>${esc(m.cnh || '—')} ${m.cnh_categoria ? `<span class="muted">(${esc(m.cnh_categoria)})</span>` : ''}
           <div class="muted small">validade ${fmtData(m.cnh_validade)}${cnhBadge(m.cnh_validade)}</div></td>
-        ${isMaster ? `<td>${esc(m.gestor_nome || '—')}</td>` : ''}
+        ${colEmpresa ? `<td>${esc(m.empresa_nome || '—')}</td>` : ''}
         <td>${m.veiculo_id ? `${placa(m.veiculo_placa)} <span class="muted">${esc(m.veiculo_modelo)}</span>` : '<span class="muted">Sem veículo</span>'}</td>
         <td class="actions">${acoesUsuario(m)}</td></tr>`).join('') : '<tr><td colspan="6" class="empty">Nenhum motorista cadastrado.</td></tr>'}
       </tbody></table></div></div>`;
@@ -527,52 +635,52 @@ function ligarAcoesUsuario(main, lista) {
   }));
 }
 
-async function formUsuario(perfil, u = null) {
-  try {
-    const isMaster = state.user.perfil === 'master';
-    const mot = perfil === 'motorista';
-    const gestores = isMaster && mot ? await listarGestores() : [];
-    if (isMaster && mot && !gestores.length) return toast('Cadastre um gestor de frota primeiro (menu Gestores).', true);
-    modal({
-      title: `${u ? 'Editar' : 'Cadastrar'} ${mot ? 'motorista' : 'gestor de frota'}`,
-      body: `
-        ${!u ? `<div class="notice">Será criado um login com este e-mail e senha. Passe os dados para a pessoa; ela pode trocar a senha em “Minha conta”.</div>` : ''}
-        ${field('Nome completo', input('nome', u?.nome, 'required'), { req: true })}
-        <div class="row">
-          ${field('E-mail (login)', input('email', u?.email, 'type="email" required'), { req: true })}
-          ${field('Telefone', input('telefone', u?.telefone, 'placeholder="(11) 99999-9999"'))}
-        </div>
-        ${mot ? `<div class="row">
-          ${field('Nº da CNH', input('cnh', u?.cnh, 'required'), { req: true })}
-          ${field('Categoria', select('cnh_categoria', [['', '—'], ...['A', 'B', 'AB', 'C', 'D', 'E', 'AC', 'AD', 'AE'].map((c) => [c, c])], u?.cnh_categoria || ''))}
-        </div>
-        ${field('Validade da CNH', input('cnh_validade', u?.cnh_validade, 'type="date"'))}` : ''}
-        ${isMaster && mot ? field('Gestor de frota responsável', select('gestor_id', gestores.map((g) => [g.id, g.nome]), u?.gestor_id || ''), { req: true }) : ''}
-        ${field(u ? 'Nova senha' : 'Senha inicial', input('senha', '', `type="password" minlength="6" autocomplete="new-password" ${u ? '' : 'required'}`),
-          { req: !u, hint: u ? 'Deixe em branco para manter a senha atual.' : 'Mínimo de 6 caracteres.' })}`,
-      onSubmit: async (d) => {
-        d.perfil = perfil;
-        if (u) { await funcaoUsuarios('editar', { id: u.id, dados: d }); return 'Cadastro atualizado'; }
-        await funcaoUsuarios('criar', { dados: d });
-        return `${mot ? 'Motorista' : 'Gestor'} cadastrado. Login: ${d.email}`;
-      },
-    });
-  } catch (e) { toast(e.message, true); }
+function formUsuario(perfil, u = null) {
+  if (!u && !exigirEmpresas()) return;
+  const master = isMaster();
+  const mot = perfil === 'motorista';
+  modal({
+    title: `${u ? 'Editar' : 'Cadastrar'} ${mot ? 'motorista' : 'gestor de frota'}`,
+    body: `
+      ${!u ? `<div class="notice">Será criado um login com este e-mail e senha. Passe os dados para a pessoa; ela pode trocar a senha em “Minha conta”.</div>` : ''}
+      ${master ? campoEmpresa(u?.empresa_id) : ''}
+      ${field('Nome completo', input('nome', u?.nome, 'required'), { req: true })}
+      <div class="row">
+        ${field('E-mail (login)', input('email', u?.email, 'type="email" required'), { req: true })}
+        ${field('Telefone', input('telefone', u?.telefone, 'placeholder="(11) 99999-9999"'))}
+      </div>
+      ${mot ? `<div class="row">
+        ${field('Nº da CNH', input('cnh', u?.cnh, 'required'), { req: true })}
+        ${field('Categoria', select('cnh_categoria', [['', '—'], ...['A', 'B', 'AB', 'C', 'D', 'E', 'AC', 'AD', 'AE'].map((c) => [c, c])], u?.cnh_categoria || ''))}
+      </div>
+      ${field('Validade da CNH', input('cnh_validade', u?.cnh_validade, 'type="date"'))}` : ''}
+      ${field(u ? 'Nova senha' : 'Senha inicial', input('senha', '', `type="password" minlength="6" autocomplete="new-password" ${u ? '' : 'required'}`),
+        { req: !u, hint: u ? 'Deixe em branco para manter a senha atual.' : 'Mínimo de 6 caracteres.' })}`,
+    onSubmit: async (d) => {
+      d.perfil = perfil;
+      if (u) { await funcaoUsuarios('editar', { id: u.id, dados: d }); return 'Cadastro atualizado'; }
+      await funcaoUsuarios('criar', { dados: d });
+      return `${mot ? 'Motorista' : 'Gestor'} cadastrado. Login: ${d.email}`;
+    },
+  });
 }
 
 // ------------------------------------------------------------------ auditoria
 async function viewAuditoria(main) {
-  const lista = await q(sb.from('vw_auditoria').select('*').order('id', { ascending: false }).limit(500));
+  const lista = await q(comFiltroEmpresa(sb.from('vw_auditoria').select('*')).order('id', { ascending: false }).limit(500));
+  const colEmpresa = !filtroEmpresa();
   main.innerHTML = `
-    <div class="page-head"><div><h1>Auditoria</h1><p>Tudo o que foi feito na plataforma, por quem e quando (últimas 500 ações)</p></div></div>
+    <div class="page-head"><div><h1>Auditoria</h1><p>O que foi feito, por quem e quando (últimas 500 ações) · ${escopo('todas as empresas', '%')}</p></div></div>
     <div class="card">
       <div class="toolbar"><input id="busca" placeholder="Filtrar…"></div>
       <div class="table-wrap"><table>
-      <thead><tr><th>Quando</th><th>Usuário</th><th>Perfil</th><th>Ação</th></tr></thead>
-      <tbody>${lista.length ? lista.map((a) => `<tr data-busca="${esc(((a.usuario_nome || '') + ' ' + a.acao).toLowerCase())}">
-        <td class="muted" style="white-space:nowrap">${fmtData(a.criado_em, true)}</td><td>${esc(a.usuario_nome || '—')}</td>
+      <thead><tr><th>Quando</th>${colEmpresa ? '<th>Empresa</th>' : ''}<th>Usuário</th><th>Perfil</th><th>Ação</th></tr></thead>
+      <tbody>${lista.length ? lista.map((a) => `<tr data-busca="${esc(((a.usuario_nome || '') + ' ' + a.acao + ' ' + (a.empresa_nome || '')).toLowerCase())}">
+        <td class="muted" style="white-space:nowrap">${fmtData(a.criado_em, true)}</td>
+        ${colEmpresa ? `<td>${esc(a.empresa_nome || '—')}</td>` : ''}
+        <td>${esc(a.usuario_nome || '—')}</td>
         <td class="muted">${esc(PERFIL[a.usuario_perfil] || '')}</td><td>${esc(a.acao)}</td></tr>`).join('')
-        : '<tr><td colspan="4" class="empty">Nenhuma ação registrada ainda.</td></tr>'}</tbody></table></div></div>`;
+        : '<tr><td colspan="5" class="empty">Nenhuma ação registrada ainda.</td></tr>'}</tbody></table></div></div>`;
   $('#busca').oninput = (e) => {
     const t = e.target.value.toLowerCase();
     main.querySelectorAll('tbody tr[data-busca]').forEach((tr) => (tr.hidden = !tr.dataset.busca.includes(t)));
@@ -581,7 +689,7 @@ async function viewAuditoria(main) {
 
 // ------------------------------------------------------------------ motorista
 async function viewMeuVeiculo(main) {
-  const { veiculo: v } = await rpc('painel');
+  const { veiculo: v } = await rpc('painel', {});
   main.innerHTML = `
     <div class="page-head"><div><h1>Meu veículo</h1><p>Veículo sob sua responsabilidade</p></div></div>
     ${v ? `<div class="card"><h2>${placa(v.placa)} &nbsp;${esc(v.marca)} ${esc(v.modelo)}</h2>
@@ -599,7 +707,7 @@ async function viewMeuVeiculo(main) {
 async function viewConta(main) {
   const u = state.user;
   main.innerHTML = `
-    <div class="page-head"><div><h1>Minha conta</h1><p>${esc(PERFIL[u.perfil])} · ${esc(u.email)}</p></div></div>
+    <div class="page-head"><div><h1>Minha conta</h1><p>${esc(PERFIL[u.perfil])}${state.empresa ? ' · ' + esc(state.empresa.nome) : ''} · ${esc(u.email)}</p></div></div>
     <div class="grid-2">
       <form class="card" id="f-dados"><h2>Dados</h2>
         ${field('Nome', input('nome', u.nome, 'required'), { req: true })}

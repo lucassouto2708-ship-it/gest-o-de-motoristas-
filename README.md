@@ -5,21 +5,25 @@ Plataforma web de gestão de frotas.
 - **Backend:** [Supabase](https://supabase.com): banco Postgres com as regras de negócio, login (Supabase Auth) e uma Edge Function para criar usuários.
 - **Frontend:** site estático na pasta `docs/`, publicado no **GitHub Pages**: https://lucassouto2708-ship-it.github.io/gest-o-de-motoristas-/
 
+**Multiempresa:** cada cliente é uma **empresa**, com os próprios veículos, gestores e motoristas. Uma empresa nunca vê os dados de outra. O master vê todas.
+
 | Perfil | O que pode fazer |
 |---|---|
-| **Master** (você) | Vê e controla tudo. **Cria os logins** de gestores e motoristas pela própria plataforma, desativa e reativa usuários, redefine senhas, vê todos os veículos de todas as frotas, transfere veículos entre gestores e vê a auditoria completa. |
-| **Gestor de frota** | Cadastra e remove veículos da sua frota, **cria os logins dos motoristas** da equipe dele e **designa o motorista responsável por cada veículo**. Só enxerga a própria frota. |
+| **Master** (você) | Cadastra **empresas** (clientes) e pode suspender ou reativar o acesso de cada uma. Cria os logins dos gestores de cada empresa, vê e gerencia veículos, motoristas e auditoria de **todas** as empresas (com filtro por empresa), vincula veículos a uma empresa e transfere veículos e motoristas entre empresas. |
+| **Gestor de frota** | Vê **só a própria empresa**. Cadastra e remove veículos, cria os logins dos motoristas e **designa o motorista responsável por cada veículo**. Uma empresa pode ter vários gestores, e todos veem a frota inteira dela. |
 | **Motorista** | Entra e vê o veículo sob sua responsabilidade. Pode trocar a própria senha. |
 
 ## Regras de negócio (garantidas pelo banco)
 
+- **Isolamento entre empresas**: o próprio banco (Row Level Security) só entrega a cada usuário os dados da empresa dele, mesmo que alguém tente acessar a API direto.
+- **Empresa suspensa**: todos os usuários dela perdem o acesso na hora; os dados ficam guardados.
 - **Todo veículo precisa de um motorista responsável**: não dá para cadastrar sem designar um, e o próprio banco recusa veículo na frota sem motorista.
-- O motorista designado precisa ser da equipe do gestor do veículo, estar ativo e não ser responsável por outro veículo.
-- Um motorista com veículo não pode ser desativado: antes, designe outro motorista para o veículo.
-- Um gestor com veículos ou motoristas não pode ser desativado: o master transfere antes.
-- Ao transferir um veículo para outro gestor, o master precisa designar um motorista da nova equipe.
+- O motorista designado precisa ser da mesma empresa do veículo, estar ativo e não ser responsável por outro veículo.
+- A placa é única dentro de cada empresa.
+- Um motorista com veículo não pode ser desativado nem mudar de empresa: antes, designe outro motorista para o veículo.
+- Ao transferir um veículo para outra empresa, o master precisa designar um motorista de lá.
 - Veículo removido sai da frota, mas o histórico fica guardado (tela **Removidos**).
-- Toda troca de responsável fica no **histórico do veículo**; toda ação fica na **auditoria** (só o master vê).
+- Toda troca de responsável fica no **histórico do veículo**; toda ação fica na **auditoria**, com a empresa (só o master vê).
 - O painel alerta CNHs vencidas ou vencendo em até 30 dias.
 - Só existe um jeito de virar master: rodando `criar_master.sql` no Supabase. Ninguém se promove pela plataforma.
 
@@ -91,9 +95,14 @@ window.APP_CONFIG = {
 ### 8. Usar
 
 1. Entre com o seu e-mail e senha de master.
-2. Em **Gestores**, clique em **Cadastrar gestor**: nome, e-mail e senha inicial. O login é criado na hora; passe o e-mail e a senha para a pessoa.
-3. Você (ou o gestor) cadastra os **Motoristas** do mesmo jeito.
-4. O gestor cadastra os **Veículos**, sempre escolhendo o motorista responsável.
+2. Em **Empresas**, cadastre cada cliente.
+3. Em **Gestores**, cadastre o gestor de cada empresa (escolha a empresa, o nome, o e-mail e a senha inicial). O login é criado na hora; passe o e-mail e a senha para a pessoa.
+4. O gestor entra e cadastra os **Motoristas** e os **Veículos** da empresa dele, sempre escolhendo o motorista responsável.
+5. No topo do menu, o seletor **Empresa** filtra todas as telas por empresa (ou mostra todas).
+
+### Atualizar o banco depois de uma nova versão
+
+Rode de novo o `supabase/schema.sql` inteiro no SQL Editor. Ele atualiza sem apagar dados.
 
 ---
 
@@ -114,7 +123,7 @@ supabase/schema.sql                  tabelas, regras, segurança (RLS) e funçõ
 supabase/criar_master.sql            transforma o seu login em master
 supabase/functions/usuarios/index.ts Edge Function: cria/edita/desativa logins
 docs/                                site (GitHub Pages): index.html, app.js, styles.css, config.js
-tests/run_sql_tests.sh               testes do banco num Postgres local
+tests/run_sql_tests.sh               testes do banco (instalação nova e atualização) num Postgres local
 ```
 
 ## Como funciona a segurança
