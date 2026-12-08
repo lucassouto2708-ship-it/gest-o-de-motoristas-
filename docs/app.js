@@ -415,6 +415,7 @@ async function viewVeiculos(main) {
             <td class="actions">
               <button class="btn btn-sm" data-act="motorista" data-id="${v.id}">Trocar motorista</button>
               <button class="btn btn-sm" data-act="hist" data-id="${v.id}">Histórico</button>
+              <button class="btn btn-sm" data-act="rel" data-id="${v.id}">Relatório</button>
               <button class="btn btn-sm" data-act="edit" data-id="${v.id}">Editar</button>
               <button class="btn btn-sm btn-danger" data-act="del" data-id="${v.id}">Remover</button>
             </td>
@@ -428,7 +429,7 @@ async function viewVeiculos(main) {
   };
   main.querySelectorAll('[data-act]').forEach((b) => (b.onclick = () => {
     const v = veiculos.find((x) => mesmoId(x.id, b.dataset.id));
-    ({ motorista: formTrocarMotorista, hist: verHistorico, edit: formVeiculo, del: removerVeiculo })[b.dataset.act](v);
+    ({ motorista: formTrocarMotorista, hist: verHistorico, rel: formRelatorio, edit: formVeiculo, del: removerVeiculo })[b.dataset.act](v);
   }));
 }
 
@@ -550,9 +551,136 @@ async function viewRemovidos(main) {
       <thead><tr><th>Placa</th><th>Veículo</th>${colEmpresa ? '<th>Empresa</th>' : ''}<th>Removido em</th><th>Por</th><th>Motivo</th><th></th></tr></thead>
       <tbody>${lista.length ? lista.map((v) => `<tr><td>${placa(v.placa)}</td><td>${esc(v.marca)} ${esc(v.modelo)}</td>
         ${colEmpresa ? `<td>${esc(v.empresa_nome)}</td>` : ''}<td>${fmtData(v.removido_em, true)}</td><td>${esc(v.removido_por_nome || '—')}</td>
-        <td class="muted">${esc(v.motivo_remocao || '')}</td><td class="actions"><button class="btn btn-sm" data-id="${v.id}">Histórico</button></td></tr>`).join('')
+        <td class="muted">${esc(v.motivo_remocao || '')}</td><td class="actions"><button class="btn btn-sm" data-id="${v.id}">Histórico</button> <button class="btn btn-sm" data-act="rel" data-id="${v.id}">Relatório</button></td></tr>`).join('')
         : '<tr><td colspan="7" class="empty">Nenhum veículo removido.</td></tr>'}</tbody></table></div></div>`;
-  main.querySelectorAll('[data-id]').forEach((b) => (b.onclick = () => verHistorico(lista.find((v) => mesmoId(v.id, b.dataset.id)))));
+  main.querySelectorAll('[data-id]').forEach((b) => (b.onclick = () => (b.dataset.act === 'rel' ? formRelatorio : verHistorico)(lista.find((v) => mesmoId(v.id, b.dataset.id)))));
+}
+
+// ------------------------------------------------------------------ relatório mensal (PDF)
+// Mostra, dia a dia, quem era o motorista responsável pelo veículo no mês.
+// Usa a janela de impressão do navegador ("Salvar como PDF"), sem biblioteca extra.
+const MESES = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
+const DIAS_SEMANA = ['Domingo', 'Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado'];
+const hhmm = (d) => d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+
+function formRelatorio(v) {
+  const hoje = new Date();
+  const anoAtual = hoje.getFullYear();
+  const anoCadastro = v.criado_em ? Math.min(new Date(v.criado_em).getFullYear(), anoAtual) : anoAtual - 4;
+  const anos = [];
+  for (let a = anoAtual; a >= anoCadastro; a--) anos.push([a, a]);
+  modal({
+    title: `Relatório mensal — ${v.placa}`,
+    body: `
+      <p>Lista, dia a dia, qual motorista era o responsável pelo veículo no mês escolhido.</p>
+      <div class="row">
+        ${field('Mês', select('mes', MESES.map((m, i) => [i + 1, m]), hoje.getMonth() + 1))}
+        ${field('Ano', select('ano', anos, anoAtual))}
+      </div>
+      <div class="notice">Na janela de impressão que vai abrir, escolha <b>Salvar como PDF</b> como destino.</div>`,
+    submitLabel: 'Gerar PDF',
+    onSubmit: async (d) => {
+      const ano = Number(d.ano), mes = Number(d.mes);
+      if (new Date(ano, mes - 1, 1) > hoje) throw new Error('Esse mês ainda não começou');
+      const lista = await q(sb.from('vw_atribuicoes').select('*').eq('veiculo_id', v.id).order('id'));
+      montarRelatorio(v, ano, mes, lista);
+      setTimeout(imprimirRelatorio, 150);
+      return 'Relatório gerado. Na janela de impressão, escolha “Salvar como PDF”.';
+    },
+  });
+}
+
+function montarRelatorio(v, ano, mes, lista) {
+  const agora = new Date();
+  const iniMes = new Date(ano, mes - 1, 1);
+  const fimMes = new Date(ano, mes, 1);
+  const cadastro = v.criado_em ? new Date(v.criado_em) : null;
+  const remocao = v.removido_em ? new Date(v.removido_em) : null;
+  const periodos = lista
+    .map((a) => ({ ...a, de: new Date(a.inicio), ate: a.fim ? new Date(a.fim) : null }))
+    .filter((a) => a.de < fimMes && (!a.ate || a.ate > iniMes))
+    .sort((x, y) => x.de - y.de);
+
+  const resumo = new Map(); // motorista_id -> { nome, dias, primeiro, ultimo }
+  const linhas = [];
+  for (let dia = 1; dia <= new Date(ano, mes, 0).getDate(); dia++) {
+    const dIni = new Date(ano, mes - 1, dia);
+    const dFim = new Date(ano, mes - 1, dia + 1);
+    const semana = DIAS_SEMANA[dIni.getDay()];
+    const fds = dIni.getDay() === 0 || dIni.getDay() === 6;
+    let conteudo;
+    if (dIni > agora) {
+      conteudo = '<span class="rel-vazio">—</span>';
+    } else {
+      const limite = dFim < agora ? dFim : agora;
+      const doDia = periodos.filter((a) => a.de < limite && (!a.ate || a.ate > dIni));
+      doDia.forEach((a) => {
+        const r = resumo.get(a.motorista_id) || { nome: a.motorista_nome || '—', dias: 0, primeiro: dia, ultimo: dia };
+        r.dias++; r.ultimo = dia; resumo.set(a.motorista_id, r);
+      });
+      if (doDia.length) {
+        conteudo = doDia.map((a) => {
+          const de = a.de > dIni ? a.de : null;
+          const ate = a.ate && a.ate < dFim ? a.ate : null;
+          const quando = de && ate ? ` <span class="rel-hora">das ${hhmm(de)} às ${hhmm(ate)}</span>`
+            : de ? ` <span class="rel-hora">a partir das ${hhmm(de)}</span>`
+            : ate ? ` <span class="rel-hora">até as ${hhmm(ate)}</span>` : '';
+          return `<div>${esc(a.motorista_nome || '—')}${quando}</div>`;
+        }).join('');
+      } else if (cadastro && dFim <= cadastro) {
+        conteudo = '<span class="rel-vazio">Veículo ainda não cadastrado</span>';
+      } else if (remocao && dIni >= remocao) {
+        conteudo = '<span class="rel-vazio">Veículo fora da frota</span>';
+      } else {
+        conteudo = '<span class="rel-vazio">Sem responsável registrado</span>';
+      }
+    }
+    linhas.push(`<tr class="${fds ? 'rel-fds' : ''}"><td class="rel-data">${String(dia).padStart(2, '0')}/${String(mes).padStart(2, '0')}</td><td>${semana}</td><td>${conteudo}</td></tr>`);
+  }
+
+  const nomeMes = `${MESES[mes - 1]} de ${ano}`;
+  const empresa = v.empresa_nome || state.empresa?.nome || '';
+  const resumoLinhas = [...resumo.values()].sort((a, b) => b.dias - a.dias || a.nome.localeCompare(b.nome)).map((r) =>
+    `<tr><td>${esc(r.nome)}</td><td class="num">${r.dias}</td><td>${String(r.primeiro).padStart(2, '0')}/${String(mes).padStart(2, '0')} a ${String(r.ultimo).padStart(2, '0')}/${String(mes).padStart(2, '0')}</td></tr>`).join('');
+  const designacoes = periodos.map((a) => `<tr><td>${esc(a.motorista_nome || '—')}</td><td>${fmtData(a.inicio, true)}</td>
+    <td>${a.fim ? fmtData(a.fim, true) : 'atual'}</td><td>${esc(a.atribuido_por_nome || (a.atribuido_por ? 'Administração da plataforma' : '—'))}</td><td>${esc(a.observacao || '')}</td></tr>`).join('');
+
+  $('#print-root').innerHTML = `
+    <article class="relatorio">
+      <header class="rel-topo">
+        <div class="rel-marca">${LOGO}<div><strong>Gestão de Frotas</strong>${empresa ? `<div>${esc(empresa)}</div>` : ''}</div></div>
+        <div class="rel-emissao">Emitido em ${fmtData(agora.toISOString(), true)}<br>por ${esc(state.user?.nome || '')}</div>
+      </header>
+      <h1>Relatório mensal de motorista responsável</h1>
+      <p class="rel-periodo">${nomeMes}</p>
+      <dl class="rel-veiculo">
+        <div><dt>Placa</dt><dd>${placa(v.placa)}</dd></div>
+        <div><dt>Veículo</dt><dd>${esc(v.marca)} ${esc(v.modelo)}</dd></div>
+        <div><dt>Ano / cor</dt><dd>${esc(v.ano || '—')} / ${esc(v.cor || '—')}</dd></div>
+        <div><dt>RENAVAM</dt><dd>${esc(v.renavam || '—')}</dd></div>
+        <div><dt>Situação</dt><dd>${remocao ? 'Removido da frota em ' + fmtData(v.removido_em) : esc(STATUS[v.status] || v.status || '')}</dd></div>
+      </dl>
+      <h2>Resumo por motorista</h2>
+      ${resumoLinhas ? `<table><thead><tr><th>Motorista</th><th class="num">Dias como responsável</th><th>Período</th></tr></thead><tbody>${resumoLinhas}</tbody></table>`
+        : '<p class="rel-vazio">Nenhum motorista foi responsável por este veículo no mês.</p>'}
+      <h2>Responsável por dia</h2>
+      <table class="rel-dias"><thead><tr><th>Data</th><th>Dia</th><th>Motorista responsável</th></tr></thead><tbody>${linhas.join('')}</tbody></table>
+      ${designacoes ? `<h2>Designações que valeram no mês</h2>
+      <table><thead><tr><th>Motorista</th><th>Início</th><th>Fim</th><th>Designado por</th><th>Observação</th></tr></thead><tbody>${designacoes}</tbody></table>` : ''}
+      <p class="rel-nota">Baseado no histórico de motorista responsável registrado na plataforma: indica quem respondia pelo veículo em cada dia,
+        não o uso efetivo. Num dia com troca, os dois motoristas aparecem e o dia conta para ambos no resumo.</p>
+    </article>`;
+  $('#print-root').dataset.titulo = `Relatorio_${v.placa}_${ano}-${String(mes).padStart(2, '0')}`;
+}
+
+function imprimirRelatorio() {
+  const root = $('#print-root');
+  const tituloOriginal = document.title;
+  document.title = root.dataset.titulo || tituloOriginal; // vira o nome sugerido do arquivo PDF
+  document.body.classList.add('imprimindo');
+  const fim = () => { document.body.classList.remove('imprimindo'); document.title = tituloOriginal; window.removeEventListener('afterprint', fim); };
+  window.addEventListener('afterprint', fim);
+  window.print();
 }
 
 // ------------------------------------------------------------------ usuários

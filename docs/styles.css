@@ -403,6 +403,48 @@ input[type=checkbox]:focus-visible { outline: 2px solid var(--primary); outline-
   .toast { left: var(--s3); right: var(--s3); bottom: var(--s3); max-width: none; }
 }
 
+/* ---------------------------------------------------------------- relatório mensal (impressão / PDF) */
+#print-root { display: none; }
+@media print {
+  @page { size: A4; margin: 10mm 12mm; }
+  html, body { background: #fff !important; }
+  body.imprimindo > *:not(#print-root) { display: none !important; }
+  body.imprimindo #print-root { display: block; }
+}
+.relatorio { color: #111827; font-size: 11px; line-height: 1.4; }
+.relatorio * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+.rel-topo {
+  display: flex; justify-content: space-between; align-items: flex-start; gap: 16px;
+  padding-bottom: 8px; margin-bottom: 10px; border-bottom: 2px solid var(--primary);
+}
+.rel-marca { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+.rel-marca strong { font-size: 13px; }
+.rel-marca .logo { width: 24px; height: 24px; padding: 4px; }
+.rel-emissao { text-align: right; color: #4B5563; font-size: 10px; }
+.relatorio h1 { font-size: 16px; margin: 0; letter-spacing: 0; }
+.rel-periodo { font-size: 13px; font-weight: 600; color: var(--primary); margin: 2px 0 12px; }
+.relatorio h2 { font-size: 12px; margin: 12px 0 5px; text-transform: uppercase; letter-spacing: .04em; color: #374151; }
+.rel-veiculo {
+  display: grid; grid-template-columns: repeat(5, auto); justify-content: start; gap: 4px 24px; margin: 0;
+  padding: 8px 10px; border: 1px solid #D1D5DB; border-radius: 4px;
+}
+.rel-veiculo dt { color: #6B7280; font-size: 9.5px; text-transform: uppercase; letter-spacing: .04em; }
+.rel-veiculo dd { margin: 0; font-weight: 600; }
+.rel-veiculo .placa { font-size: 11px; }
+.relatorio table { width: 100%; border-collapse: collapse; border: 1px solid #D1D5DB; }
+.relatorio th, .relatorio td { padding: 2px 8px; line-height: 1.3; border-bottom: 1px solid #E5E7EB; text-align: left; vertical-align: top; }
+.relatorio th { background: #F3F4F6; color: #374151; font-size: 9.5px; letter-spacing: .04em; border-bottom: 1px solid #D1D5DB; }
+.relatorio th.num, .relatorio td.num { text-align: right; }
+.relatorio tr { break-inside: avoid; page-break-inside: avoid; }
+.relatorio thead { display: table-header-group; }
+.rel-dias td:first-child, .rel-dias th:first-child { width: 52px; }
+.rel-dias td:nth-child(2), .rel-dias th:nth-child(2) { width: 70px; }
+.rel-data { font-family: var(--mono); }
+.rel-fds td { background: #F9FAFB; }
+.rel-hora { color: #4B5563; font-size: 10px; }
+.rel-vazio { color: #9CA3AF; }
+.rel-nota { margin-top: 14px; color: #6B7280; font-size: 9.5px; }
+
 /* ---------------------------------------------------------------- menos movimento */
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }

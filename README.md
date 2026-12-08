@@ -24,6 +24,7 @@ Plataforma web de gestão de frotas.
 - Ao transferir um veículo para outra empresa, o master precisa designar um motorista de lá.
 - Veículo removido sai da frota, mas o histórico fica guardado (tela **Removidos**).
 - Toda troca de responsável fica no **histórico do veículo**; toda ação fica na **auditoria**, com a empresa (só o master vê).
+- **Relatório mensal em PDF** por veículo (botão **Relatório** em Veículos e em Removidos): mostra, dia a dia, quem era o motorista responsável, inclusive trocas no meio do dia. Abre a janela de impressão do navegador; escolha **Salvar como PDF**.
 - O painel alerta CNHs vencidas ou vencendo em até 30 dias.
 - Só existe um jeito de virar master: rodando `criar_master.sql` no Supabase. Ninguém se promove pela plataforma.
 
