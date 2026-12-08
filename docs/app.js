@@ -30,15 +30,36 @@ function fmtData(s, comHora = false) {
 }
 const fmtKm = (n) => (Number(n) || 0).toLocaleString('pt-BR') + ' km';
 const fmtCnpj = (c) => (c && c.length === 14 ? c.replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/, '$1.$2.$3/$4-$5') : c || '—');
-const placa = (p) => `<span class="placa">${esc(p && p.length === 7 ? p.slice(0, 3) + '-' + p.slice(3) : p)}</span>`;
+const placa = (p) => `<span class="placa">${esc(/^[A-Z]{3}[0-9]{4}$/.test(p || '') ? p.slice(0, 3) + '-' + p.slice(3) : p)}</span>`;
 const statusBadge = (s) => `<span class="badge b-${esc(s)}">${esc(STATUS[s] || s)}</span>`;
 function cnhBadge(validade) {
   if (!validade) return '';
-  const dias = Math.floor((new Date(validade + 'T00:00:00') - new Date()) / 86400000);
+  const hoje = new Date(); hoje.setHours(0, 0, 0, 0);
+  // a CNH vale até o fim do dia da validade; Math.round absorve a diferença de horário de verão
+  const dias = Math.round((new Date(validade + 'T00:00:00') - hoje) / 86400000);
   if (dias < 0) return ' <span class="badge b-danger">CNH vencida</span>';
+  if (dias === 0) return ' <span class="badge b-manutencao">CNH vence hoje</span>';
   if (dias <= 30) return ` <span class="badge b-manutencao">CNH vence em ${dias}d</span>`;
   return '';
 }
+
+// ------------------------------------------------------------------ tema claro / escuro
+// O tema inicial é aplicado no index.html (antes do CSS) para não piscar.
+const ICONE_LUA = '<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg>';
+const ICONE_SOL = '<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>';
+const temaEscuro = () => document.documentElement.dataset.tema === 'escuro';
+function botaoTema(classe = '') {
+  const escuro = temaEscuro();
+  return `<button type="button" class="btn btn-ghost btn-sm btn-tema ${classe}" data-tema-toggle aria-pressed="${escuro}"
+    title="${escuro ? 'Usar modo claro' : 'Usar modo escuro'}" aria-label="${escuro ? 'Usar modo claro' : 'Usar modo escuro'}">${escuro ? ICONE_SOL + '<span>Modo claro</span>' : ICONE_LUA + '<span>Modo escuro</span>'}</button>`;
+}
+function alternarTema() {
+  const novo = temaEscuro() ? 'claro' : 'escuro';
+  document.documentElement.dataset.tema = novo;
+  try { localStorage.setItem('tema', novo); } catch { /* navegação privada */ }
+  document.querySelectorAll('[data-tema-toggle]').forEach((b) => (b.outerHTML = botaoTema(b.classList.contains('tema-flutuante') ? 'tema-flutuante' : '')));
+}
+document.addEventListener('click', (e) => { if (e.target.closest('[data-tema-toggle]')) alternarTema(); });
 
 // ------------------------------------------------------------------ acesso ao Supabase
 function mensagemErro(error) {
@@ -127,10 +148,15 @@ const select = (name, options, value = '', attrs = '') =>
 // Empresas ativas (para os formulários do master)
 const empresasAtivas = () => state.empresas.filter((e) => e.ativo);
 // Campo "Empresa" dos formulários do master; o padrão é a empresa do filtro
+// Empresa ativa do filtro do master, senão a primeira ativa
+const empresaPadrao = () => (empresasAtivas().find((e) => mesmoId(e.id, filtroEmpresa())) || empresasAtivas()[0])?.id || '';
 function campoEmpresa(valor, attrs = '') {
-  const lista = empresasAtivas();
-  const atual = valor || filtroEmpresa() || lista[0]?.id || '';
-  return field('Empresa', select('empresa_id', lista.map((e) => [e.id, e.nome]), atual, attrs), { req: true });
+  const opcoes = empresasAtivas().map((e) => [e.id, e.nome]);
+  // Na edição, a empresa atual precisa estar na lista mesmo suspensa; senão o formulário
+  // mostraria (e salvaria) outra empresa, transferindo o cadastro sem querer.
+  const atual = valor && state.empresas.find((e) => mesmoId(e.id, valor));
+  if (atual && !atual.ativo) opcoes.unshift([atual.id, atual.nome + ' (suspensa)']);
+  return field('Empresa', select('empresa_id', opcoes, valor || empresaPadrao(), attrs), { req: true });
 }
 function exigirEmpresas() {
   if (isMaster() && !empresasAtivas().length) {
@@ -143,7 +169,7 @@ function exigirEmpresas() {
 // ------------------------------------------------------------------ configuração pendente
 function renderSetup() {
   $('#app').innerHTML = `
-    <div class="login-wrap">
+    <div class="login-wrap">${botaoTema('tema-flutuante')}
       <div class="login-card setup">
         <h1>${LOGO}Gestão de Frotas</h1>
         <p>Falta conectar o site ao seu projeto Supabase.</p>
@@ -161,7 +187,7 @@ function renderSetup() {
 function renderLogin(aviso = '') {
   $('#modal-root').innerHTML = '';
   $('#app').innerHTML = `
-    <div class="login-wrap">
+    <div class="login-wrap">${botaoTema('tema-flutuante')}
       <form class="login-card" id="login">
         <h1>${LOGO}Gestão de Frotas</h1>
         <p>Entre com sua conta para continuar</p>
@@ -269,7 +295,7 @@ async function render() {
             <div class="brand">${LOGO}<span>Gestão de Frotas</span></div>
             <div class="empresa-box"></div>
             <nav class="nav"></nav>
-            <div class="me"><div><strong></strong><span class="perfil"></span></div><button class="btn btn-ghost btn-sm" id="sair">Sair</button></div>
+            <div class="me"><div><strong></strong><span class="perfil"></span></div><div class="me-acoes">${botaoTema()}<button class="btn btn-ghost btn-sm" id="sair">Sair</button></div></div>
           </aside>
           <main class="main" id="main"></main>
         </div>`;
@@ -302,7 +328,22 @@ async function render() {
     if (renderPendente) { renderPendente = false; render(); }
   }
 }
-window.addEventListener('hashchange', render);
+window.addEventListener('hashchange', () => { $('#modal-root').innerHTML = ''; render(); });
+
+// Campo de busca (#busca) que filtra as linhas da tabela; avisa quando nada corresponde
+function ligarBusca(main) {
+  const tbody = $('tbody', main);
+  $('#busca', main).oninput = (e) => {
+    const t = e.target.value.trim().toLowerCase();
+    const linhas = [...tbody.querySelectorAll('tr[data-busca]')];
+    linhas.forEach((tr) => (tr.hidden = !tr.dataset.busca.includes(t)));
+    $('.sem-resultado', tbody)?.remove();
+    if (linhas.length && linhas.every((tr) => tr.hidden)) {
+      const cols = $('thead tr', main).children.length;
+      tbody.insertAdjacentHTML('beforeend', `<tr class="sem-resultado"><td colspan="${cols}" class="empty">Nenhum resultado para “${esc(e.target.value.trim())}”.</td></tr>`);
+    }
+  };
+}
 
 // Subtítulo das páginas do master conforme o filtro
 const escopo = (tudo, empresa) => (isMaster() ? (nomeEmpresaFiltro() ? empresa.replace('%', nomeEmpresaFiltro()) : tudo) : empresa.replace('%', state.empresa?.nome || 'sua empresa'));
@@ -423,10 +464,7 @@ async function viewVeiculos(main) {
         </tbody></table></div>
     </div>`;
   $('#novo').onclick = () => formVeiculo();
-  $('#busca').oninput = (e) => {
-    const t = e.target.value.toLowerCase();
-    main.querySelectorAll('tbody tr[data-busca]').forEach((tr) => (tr.hidden = !tr.dataset.busca.includes(t)));
-  };
+  ligarBusca(main);
   main.querySelectorAll('[data-act]').forEach((b) => (b.onclick = () => {
     const v = veiculos.find((x) => mesmoId(x.id, b.dataset.id));
     ({ motorista: formTrocarMotorista, hist: verHistorico, rel: formRelatorio, edit: formVeiculo, del: removerVeiculo })[b.dataset.act](v);
@@ -447,7 +485,7 @@ async function formVeiculo(v = null) {
   try {
     if (!v && !exigirEmpresas()) return;
     const master = isMaster();
-    const empresaInicial = v ? v.empresa_id : (master ? (filtroEmpresa() || empresasAtivas()[0].id) : state.user.empresa_id);
+    const empresaInicial = v ? v.empresa_id : (master ? empresaPadrao() : state.user.empresa_id);
     const motoristas = await opcoesMotorista(empresaInicial, v);
     if (!v && !motoristas.length && !master) {
       return toast('Não há motorista disponível. Cadastre um motorista antes de cadastrar o veículo.', true);
@@ -737,10 +775,7 @@ async function viewMotoristas(main) {
       </tbody></table></div></div>`;
   $('#novo').onclick = () => formUsuario('motorista');
   $('#inat').onchange = (e) => { sessionStorage.setItem('inativosM', e.target.checked ? '1' : ''); render(); };
-  $('#busca').oninput = (e) => {
-    const t = e.target.value.toLowerCase();
-    main.querySelectorAll('tbody tr[data-busca]').forEach((tr) => (tr.hidden = !tr.dataset.busca.includes(t)));
-  };
+  ligarBusca(main);
   ligarAcoesUsuario(main, lista);
 }
 
@@ -812,10 +847,7 @@ async function viewAuditoria(main) {
         <td>${esc(a.usuario_nome || '—')}</td>
         <td class="muted">${esc(PERFIL[a.usuario_perfil] || '')}</td><td>${esc(a.acao)}</td></tr>`).join('')
         : '<tr><td colspan="5" class="empty">Nenhuma ação registrada ainda.</td></tr>'}</tbody></table></div></div>`;
-  $('#busca').oninput = (e) => {
-    const t = e.target.value.toLowerCase();
-    main.querySelectorAll('tbody tr[data-busca]').forEach((tr) => (tr.hidden = !tr.dataset.busca.includes(t)));
-  };
+  ligarBusca(main);
 }
 
 // ------------------------------------------------------------------ motorista
