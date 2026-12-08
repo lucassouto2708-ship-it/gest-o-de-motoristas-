@@ -3,7 +3,7 @@
 Plataforma web de gestão de frotas.
 
 - **Backend:** [Supabase](https://supabase.com): banco Postgres com as regras de negócio, login (Supabase Auth) e uma Edge Function para criar usuários.
-- **Frontend:** site estático na pasta `docs/`, publicado no **GitHub Pages**.
+- **Frontend:** site estático na pasta `docs/`, publicado no **GitHub Pages**: https://lucassouto2708-ship-it.github.io/gest-o-de-motoristas-/
 
 | Perfil | O que pode fazer |
 |---|---|
