@@ -93,8 +93,6 @@ select teste.erro($$select salvar_empresa(null, '{"nome":"Minha"}')$$, 'Somente 
 select teste.erro(format('select definir_status_empresa(%s, false)', :eb), 'Somente o master', 'gestor não suspende empresa');
 
 -- ---------------------------------------------------------------- veículos
-select teste.erro($$select cadastrar_veiculo('{"placa":"ABC1D23","marca":"Fiat","modelo":"Strada"}')$$,
-  'obrigatório designar o motorista', 'veículo sem motorista é recusado');
 select teste.erro(format('select cadastrar_veiculo(%L)', json_build_object('placa','ABC1D23','marca','Fiat','modelo','Strada','motorista_id',:MB1)),
   'não pertence a esta empresa', 'motorista de outra empresa é recusado');
 select cadastrar_veiculo(json_build_object('placa','abc-1d23','marca','Fiat','modelo','Strada','motorista_id',:MA1,'empresa_id',:eb)::jsonb) as va \gset
@@ -178,8 +176,6 @@ reset role;
 -- transferir veículo da A para a B
 set role authenticated;
 select teste.como(:MASTER);
-select teste.erro(format('select editar_veiculo(%s, %L)', :va, json_build_object('placa','ABC1D23','marca','Fiat','modelo','Strada','empresa_id',:eb)),
-  'obrigatório designar', 'transferir exige motorista da nova empresa');
 select teste.erro(format('select editar_veiculo(%s, %L)', :va, json_build_object('placa','ABC1D23','marca','Fiat','modelo','Strada','empresa_id',:eb,'motorista_id',:MB2)),
   'já está cadastrada', 'não transfere se a placa já existe na empresa de destino');
 select editar_veiculo(:va, json_build_object('placa','ABC1D24','marca','Fiat','modelo','Strada','empresa_id',:eb,'motorista_id',:MB2)::jsonb);
@@ -192,7 +188,67 @@ select teste.ok((select motivo_remocao from vw_veiculos where id = :va) = 'vendi
 select teste.ok((select count(*) from vw_atribuicoes where veiculo_id = :va and fim is null) = 0, 'atribuições encerradas');
 reset role;
 
-select teste.erro(format('update public.veiculos set removido_em = null where id = %s', :va), 'veiculo_na_frota_tem_motorista',
-  'banco impede veículo na frota sem motorista');
+-- ---------------------------------------------------------------- veículo sem motorista e escala do dia
+\set MA3 '''00000000-0000-0000-0000-0000000000a5'''
+insert into auth.users (id, email) values (:MA3, 'ma3@a.com');
+set role service_role;
+select admin_registrar_usuario(:GA, :MA3, '{"nome":"Mot A3","email":"ma3@a.com","cnh":"5"}');
+reset role;
+
+set role authenticated;
+select teste.como(:GA);
+select cadastrar_veiculo('{"placa":"ESC1A11","marca":"Fiat","modelo":"Mobi"}') as vc1 \gset
+select cadastrar_veiculo('{"placa":"ESC2B22","marca":"Fiat","modelo":"Argo","motorista_id":""}') as vc2 \gset
+select teste.ok((select count(*) from veiculos where id in (:vc1, :vc2) and motorista_id is null) = 2, 'cadastra veículo sem motorista');
+select teste.ok((select count(*) from atribuicoes where veiculo_id in (:vc1, :vc2)) = 0, 'veículo sem motorista não cria histórico');
+select teste.ok((painel() ->> 'sem_motorista')::int = 2, 'painel conta veículos sem motorista');
+
+select teste.ok(montar_escala(json_build_array(json_build_object('veiculo_id', :vc1, 'motorista_id', :MA2),
+                                              json_build_object('veiculo_id', :vc2, 'motorista_id', null))::jsonb) = 1, 'escala do dia: 1 mudança');
+select teste.ok((select motorista_id from veiculos where id = :vc1) = :MA2, 'escala coloca o motorista no veículo');
+-- troca: MA2 vai para o vc2 e MA3 assume o vc1, no mesmo salvamento
+select teste.ok(montar_escala(json_build_array(json_build_object('veiculo_id', :vc1, 'motorista_id', :MA3),
+                                              json_build_object('veiculo_id', :vc2, 'motorista_id', :MA2))::jsonb) = 2, 'escala troca motoristas entre veículos');
+select teste.ok((select motorista_id from veiculos where id = :vc1) = :MA3 and (select motorista_id from veiculos where id = :vc2) = :MA2,
+  'cada um no veículo novo');
+select teste.ok((select count(*) from atribuicoes where veiculo_id = :vc1 and motorista_id = :MA2 and fim is not null) = 1
+  and (select count(*) from atribuicoes where veiculo_id in (:vc1, :vc2) and fim is null) = 2, 'histórico registra a troca');
+select teste.ok(montar_escala(json_build_array(json_build_object('veiculo_id', :vc1, 'motorista_id', :MA3),
+                                              json_build_object('veiculo_id', :vc2, 'motorista_id', :MA2))::jsonb) = 0, 'salvar a mesma escala não muda nada');
+select teste.erro(format('select montar_escala(%L)', json_build_array(json_build_object('veiculo_id', :vc1, 'motorista_id', :MA2),
+                                              json_build_object('veiculo_id', :vc2, 'motorista_id', :MA2))),
+  'mais de um veículo', 'mesmo motorista em dois veículos é recusado');
+select teste.ok((select motorista_id from veiculos where id = :vc1) = :MA3, 'escala recusada não grava nada (tudo ou nada)');
+select teste.erro(format('select montar_escala(%L)', json_build_array(json_build_object('veiculo_id', :vc1, 'motorista_id', :MB2))),
+  'não pertence a esta empresa', 'escala não aceita motorista de outra empresa');
+select teste.erro($$select montar_escala('[]')$$, 'vazia', 'escala vazia');
+
+select teste.como(:MA2);
+select teste.ok(painel() -> 'veiculo' ->> 'placa' = 'ESC2B22' and painel() -> 'veiculo' ->> 'desde' is not null, 'motorista vê o carro do dia e desde quando');
+select teste.erro(format('select montar_escala(%L)', json_build_array(json_build_object('veiculo_id', :vc1, 'motorista_id', null))),
+  'Sem permissão', 'motorista não monta escala');
+
+select teste.como(:GB);
+select teste.erro(format('select montar_escala(%L)', json_build_array(json_build_object('veiculo_id', :vc1, 'motorista_id', null))),
+  'não encontrado', 'gestor B não mexe na escala da A');
+select teste.erro(format('select retirar_motorista(%s)', :vc1), 'não encontrado', 'gestor B não retira motorista da A');
+
+select teste.como(:MASTER);
+select teste.erro(format('select montar_escala(%L)', json_build_array(json_build_object('veiculo_id', :vc1, 'motorista_id', :MA3),
+                                              json_build_object('veiculo_id', :vb, 'motorista_id', :MB1))),
+  'uma empresa por vez', 'escala de uma empresa por vez');
+
+select teste.como(:GA);
+select retirar_motorista(:vc1, 'fim do turno');
+select teste.ok((select motorista_id from veiculos where id = :vc1) is null
+  and (select count(*) from atribuicoes where veiculo_id = :vc1 and fim is null) = 0, 'retirar motorista deixa o veículo livre');
+select teste.erro(format('select retirar_motorista(%s)', :vc1), 'já está sem motorista', 'não retira de veículo vazio');
+
+-- master transfere veículo para outra empresa sem escolher motorista: o motorista antigo sai
+select teste.como(:MASTER);
+select editar_veiculo(:vc2, json_build_object('placa','ESC2B22','marca','Fiat','modelo','Argo','empresa_id',:eb)::jsonb);
+select teste.ok((select empresa_id = :eb and motorista_id is null from veiculos where id = :vc2)
+  and (select count(*) from atribuicoes where veiculo_id = :vc2 and fim is null) = 0, 'transferência sem motorista libera o motorista antigo');
+reset role;
 \echo
 \echo TODOS OS TESTES PASSARAM

@@ -256,11 +256,12 @@ const ROUTES = {
   painel:        { label: 'Painel',       perfis: ['master', 'gestor'],              view: viewPainel },
   empresas:      { label: 'Empresas',     perfis: ['master'],                        view: viewEmpresas },
   veiculos:      { label: 'Veículos',     perfis: ['master', 'gestor'],              view: viewVeiculos },
+  escala:        { label: 'Escala do dia', perfis: ['master', 'gestor'],             view: viewEscala },
   gestores:      { label: 'Gestores',     perfis: ['master'],                        view: viewGestores },
   motoristas:    { label: 'Motoristas',   perfis: ['master', 'gestor'],              view: viewMotoristas },
   removidos:     { label: 'Removidos',    perfis: ['master', 'gestor'],              view: viewRemovidos },
   auditoria:     { label: 'Auditoria',    perfis: ['master'],                        view: viewAuditoria },
-  'meu-veiculo': { label: 'Meu veículo',  perfis: ['motorista'],                     view: viewMeuVeiculo },
+  'meu-veiculo': { label: 'Carro do dia', perfis: ['motorista'],                     view: viewMeuVeiculo },
   conta:         { label: 'Minha conta',  perfis: ['master', 'gestor', 'motorista'], view: viewConta },
 };
 
@@ -358,7 +359,7 @@ async function viewPainel(main) {
     <div class="stats">
       ${master && !filtroEmpresa() ? `<div class="stat"><div class="label">Empresas ativas</div><div class="value">${p.empresas}</div></div>` : ''}
       <div class="stat"><div class="label">Veículos na frota</div><div class="value">${p.veiculos}</div></div>
-      <div class="stat ${p.sem_motorista ? 'alert' : ''}"><div class="label">Sem motorista responsável</div><div class="value">${p.sem_motorista}</div></div>
+      <div class="stat"><div class="label">Veículos sem motorista</div><div class="value">${p.sem_motorista}</div></div>
       <div class="stat ${p.em_manutencao ? 'warn' : ''}"><div class="label">Em manutenção</div><div class="value">${p.em_manutencao}</div></div>
       <div class="stat"><div class="label">Motoristas ativos</div><div class="value">${p.motoristas}</div></div>
       <div class="stat"><div class="label">Motoristas sem veículo</div><div class="value">${p.motoristas_livres}</div></div>
@@ -444,17 +445,17 @@ async function viewVeiculos(main) {
     <div class="card">
       <div class="toolbar"><input id="busca" placeholder="Buscar por placa, modelo ou motorista…"></div>
       <div class="table-wrap"><table>
-        <thead><tr><th>Placa</th><th>Veículo</th><th>Status</th><th>Motorista responsável</th>${colEmpresa ? '<th>Empresa</th>' : ''}<th class="num">KM</th><th></th></tr></thead>
+        <thead><tr><th>Placa</th><th>Veículo</th><th>Status</th><th>Motorista do dia</th>${colEmpresa ? '<th>Empresa</th>' : ''}<th class="num">KM</th><th></th></tr></thead>
         <tbody>${veiculos.length ? veiculos.map((v) => `
-          <tr data-busca="${esc((v.placa + ' ' + v.marca + ' ' + v.modelo + ' ' + (v.motorista_nome || '') + ' ' + (v.empresa_nome || '')).toLowerCase())}">
+          <tr data-busca="${esc((v.placa + ' ' + v.marca + ' ' + v.modelo + ' ' + (v.motorista_nome || 'sem motorista') + ' ' + (v.empresa_nome || '')).toLowerCase())}">
             <td>${placa(v.placa)}</td>
             <td><strong>${esc(v.marca)} ${esc(v.modelo)}</strong><div class="muted small">${esc(v.ano || '')} ${esc(v.cor || '')}</div></td>
             <td>${statusBadge(v.status)}</td>
-            <td>${v.motorista_nome ? `${esc(v.motorista_nome)}${cnhBadge(v.motorista_cnh_validade)}<div class="muted small">desde ${fmtData(v.responsavel_desde)}</div>` : '<span class="badge b-danger">Sem motorista</span>'}</td>
+            <td>${v.motorista_nome ? `${esc(v.motorista_nome)}${cnhBadge(v.motorista_cnh_validade)}<div class="muted small">desde ${fmtData(v.responsavel_desde)}</div>` : '<span class="badge b-off">Sem motorista</span>'}</td>
             ${colEmpresa ? `<td>${esc(v.empresa_nome)}</td>` : ''}
             <td class="num">${fmtKm(v.km)}</td>
             <td class="actions">
-              <button class="btn btn-sm" data-act="motorista" data-id="${v.id}">Trocar motorista</button>
+              <button class="btn btn-sm" data-act="motorista" data-id="${v.id}">${v.motorista_id ? 'Trocar motorista' : 'Designar motorista'}</button>
               <button class="btn btn-sm" data-act="hist" data-id="${v.id}">Histórico</button>
               <button class="btn btn-sm" data-act="rel" data-id="${v.id}">Relatório</button>
               <button class="btn btn-sm" data-act="edit" data-id="${v.id}">Editar</button>
@@ -477,8 +478,8 @@ async function opcoesMotorista(empresaId, veiculo) {
     .eq('perfil', 'motorista').eq('empresa_id', empresaId).eq('ativo', true).order('nome'));
   return lista.filter((m) => !m.veiculo_id || (veiculo && mesmoId(m.veiculo_id, veiculo.id)));
 }
-const motoristaOptions = (lista) =>
-  [['', lista.length ? 'Selecione o motorista…' : 'Nenhum motorista disponível nesta empresa'],
+const motoristaOptions = (lista, vazio = 'Selecione o motorista…', semNinguem = 'Nenhum motorista livre nesta empresa') =>
+  [['', lista.length ? vazio : semNinguem],
     ...lista.map((m) => [m.id, m.nome + (m.cnh_categoria ? ` (CNH ${m.cnh_categoria})` : '')])];
 
 async function formVeiculo(v = null) {
@@ -487,14 +488,11 @@ async function formVeiculo(v = null) {
     const master = isMaster();
     const empresaInicial = v ? v.empresa_id : (master ? empresaPadrao() : state.user.empresa_id);
     const motoristas = await opcoesMotorista(empresaInicial, v);
-    if (!v && !motoristas.length && !master) {
-      return toast('Não há motorista disponível. Cadastre um motorista antes de cadastrar o veículo.', true);
-    }
     const anoMax = new Date().getFullYear() + 1;
     const form = modal({
       title: v ? `Editar veículo ${v.placa}` : 'Cadastrar veículo',
       body: `
-        ${!v ? '<div class="notice">Todo veículo precisa de um motorista responsável designado.</div>' : ''}
+        ${!v ? '<div class="notice">O motorista é opcional: cadastre o veículo agora e escale o motorista depois, em <b>Escala do dia</b>.</div>' : ''}
         ${master ? campoEmpresa(empresaInicial, 'id="sel-empresa"') : ''}
         <div class="row">
           ${field('Placa', input('placa', v?.placa, 'required maxlength="8" placeholder="ABC1D23" style="text-transform:uppercase"'), { req: true })}
@@ -513,8 +511,8 @@ async function formVeiculo(v = null) {
           ${field('Quilometragem', input('km', v?.km ?? 0, 'type="number" min="0"'))}
         </div>
         <div id="campo-motorista" ${v ? 'hidden' : ''}>
-          ${field('Motorista responsável', select('motorista_id', motoristaOptions(motoristas), '', 'id="sel-motorista"'),
-            { req: true, hint: v ? 'O veículo vai mudar de empresa: escolha um motorista da nova empresa.' : 'Somente motoristas da empresa que ainda não têm veículo.' })}
+          ${field('Motorista do dia', select('motorista_id', motoristaOptions(motoristas, 'Sem motorista por enquanto', 'Sem motorista (nenhum livre agora)'), '', 'id="sel-motorista"'),
+            { hint: v ? 'O veículo vai mudar de empresa: escolha um motorista da nova empresa ou deixe sem motorista.' : 'Opcional. Só aparecem motoristas da empresa que estão sem veículo.' })}
         </div>`,
       onSubmit: async (d) => {
         if (v) {
@@ -528,7 +526,7 @@ async function formVeiculo(v = null) {
     const selE = $('#sel-empresa', form);
     if (selE) selE.onchange = async () => {
       const lista = await opcoesMotorista(selE.value, v);
-      $('#sel-motorista', form).innerHTML = motoristaOptions(lista).map(([val, l]) => `<option value="${esc(val)}">${esc(l)}</option>`).join('');
+      $('#sel-motorista', form).innerHTML = motoristaOptions(lista, 'Sem motorista por enquanto', 'Sem motorista (nenhum livre agora)').map(([val, l]) => `<option value="${esc(val)}">${esc(l)}</option>`).join('');
       // Na edição, o campo só aparece se o veículo muda de empresa
       if (v) $('#campo-motorista', form).hidden = mesmoId(selE.value, v.empresa_id);
     };
@@ -538,16 +536,24 @@ async function formVeiculo(v = null) {
 async function formTrocarMotorista(v) {
   try {
     const lista = (await opcoesMotorista(v.empresa_id, null)).filter((m) => !mesmoId(m.id, v.motorista_id));
-    if (!lista.length) return toast('Não há outro motorista disponível nesta empresa. Cadastre um novo motorista primeiro.', true);
+    if (!lista.length && !v.motorista_id) return toast('Não há motorista livre nesta empresa. Cadastre um motorista ou use a Escala do dia.', true);
+    const opcoes = [['', lista.length ? 'Selecione o motorista…' : 'Nenhum outro motorista livre'],
+      ...lista.map((m) => [m.id, m.nome + (m.cnh_categoria ? ` (CNH ${m.cnh_categoria})` : '')])];
+    if (v.motorista_id) opcoes.push(['__retirar__', 'Deixar o veículo sem motorista']);
     modal({
-      title: `Motorista responsável — ${v.placa}`,
+      title: `Motorista do dia — ${v.placa}`,
       body: `
-        <p>Responsável atual: <strong>${esc(v.motorista_nome || 'nenhum')}</strong></p>
-        ${field('Novo motorista responsável', select('motorista_id', motoristaOptions(lista)), { req: true })}
-        ${field('Observação', '<textarea name="observacao" rows="2" maxlength="300" placeholder="Motivo da troca (opcional)"></textarea>')}`,
-      submitLabel: 'Designar',
+        <p>Motorista atual: <strong>${esc(v.motorista_nome || 'nenhum')}</strong></p>
+        ${field(v.motorista_id ? 'Novo motorista' : 'Motorista', select('motorista_id', opcoes), { req: true,
+          hint: 'Só aparecem motoristas sem veículo. Para trocar motoristas entre veículos, use a Escala do dia.' })}
+        ${field('Observação', '<textarea name="observacao" rows="2" maxlength="300" placeholder="Motivo (opcional)"></textarea>')}`,
+      submitLabel: 'Salvar',
       onSubmit: async (d) => {
-        if (!d.motorista_id) throw new Error('Selecione o novo motorista responsável');
+        if (!d.motorista_id) throw new Error('Selecione o motorista');
+        if (d.motorista_id === '__retirar__') {
+          await rpc('retirar_motorista', { p_veiculo_id: v.id, p_observacao: d.observacao || null });
+          return 'Motorista retirado do veículo';
+        }
         await rpc('designar_motorista', { p_veiculo_id: v.id, p_motorista_id: d.motorista_id, p_observacao: d.observacao || null });
         return 'Motorista designado';
       },
@@ -592,6 +598,91 @@ async function viewRemovidos(main) {
         <td class="muted">${esc(v.motivo_remocao || '')}</td><td class="actions"><button class="btn btn-sm" data-id="${v.id}">Histórico</button> <button class="btn btn-sm" data-act="rel" data-id="${v.id}">Relatório</button></td></tr>`).join('')
         : '<tr><td colspan="7" class="empty">Nenhum veículo removido.</td></tr>'}</tbody></table></div></div>`;
   main.querySelectorAll('[data-id]').forEach((b) => (b.onclick = () => (b.dataset.act === 'rel' ? formRelatorio : verHistorico)(lista.find((v) => mesmoId(v.id, b.dataset.id)))));
+}
+
+// ------------------------------------------------------------------ escala do dia
+// Uma linha por veículo da empresa, com o motorista de cada um. Salva tudo de uma vez (montar_escala).
+const hojePorExtenso = () => {
+  const t = new Date().toLocaleDateString('pt-BR', { weekday: 'long', day: '2-digit', month: '2-digit', year: 'numeric' });
+  return t.charAt(0).toUpperCase() + t.slice(1);
+};
+
+async function viewEscala(main) {
+  const empresaId = isMaster() ? filtroEmpresa() : state.user.empresa_id;
+  const nomeEmpresa = isMaster() ? nomeEmpresaFiltro() : state.empresa?.nome;
+  const cabecalho = `<div class="page-head"><div><h1>Escala do dia</h1><p>${esc(hojePorExtenso())}${nomeEmpresa ? ' · ' + esc(nomeEmpresa) : ''}</p></div></div>`;
+  if (!empresaId) {
+    main.innerHTML = cabecalho + '<div class="card empty">Escolha uma empresa no seletor <b>Empresa</b>, na barra lateral, para montar a escala dela.</div>';
+    return;
+  }
+  const [veiculos, motoristas] = await Promise.all([
+    q(sb.from('vw_veiculos').select('*').eq('empresa_id', empresaId).is('removido_em', null).order('placa')),
+    q(sb.from('vw_usuarios').select('*').eq('perfil', 'motorista').eq('empresa_id', empresaId).eq('ativo', true).order('nome')),
+  ]);
+  if (!veiculos.length) {
+    main.innerHTML = cabecalho + '<div class="card empty">Nenhum veículo na frota desta empresa. Cadastre os veículos em <a href="#/veiculos">Veículos</a>.</div>';
+    return;
+  }
+  const opcoes = [['', '— Sem motorista —'], ...motoristas.map((m) => [m.id, m.nome + (m.cnh_categoria ? ` (CNH ${m.cnh_categoria})` : '')])];
+  main.innerHTML = cabecalho + `
+    ${motoristas.length ? '' : '<div class="notice">Esta empresa ainda não tem motoristas ativos. Cadastre-os em <a href="#/motoristas">Motoristas</a>.</div>'}
+    <form class="card" id="f-escala">
+      <div class="toolbar">
+        <span class="muted" id="escala-resumo"></span>
+        <span class="toolbar-fim">
+          <button type="button" class="btn" id="escala-desfazer" disabled>Desfazer</button>
+          <button class="btn btn-primary" id="escala-salvar" disabled>Salvar escala</button>
+        </span>
+      </div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Placa</th><th>Veículo</th><th>Status</th><th>Motorista do dia</th><th>Com o veículo desde</th></tr></thead>
+        <tbody>${veiculos.map((v) => `<tr data-veiculo="${v.id}">
+          <td>${placa(v.placa)}</td>
+          <td><strong>${esc(v.marca)} ${esc(v.modelo)}</strong></td>
+          <td>${statusBadge(v.status)}</td>
+          <td>${select('m' + v.id, opcoes, v.motorista_id || '', `class="escala-sel" data-original="${esc(v.motorista_id || '')}" aria-label="Motorista do veículo ${esc(v.placa)}"`)}
+            <div class="small escala-aviso" hidden></div></td>
+          <td class="muted">${v.motorista_id ? fmtData(v.responsavel_desde, true) : '—'}</td></tr>`).join('')}
+        </tbody></table></div>
+    </form>`;
+
+  const form = $('#f-escala');
+  const selects = [...form.querySelectorAll('.escala-sel')];
+  const nomeDe = (id) => motoristas.find((m) => mesmoId(m.id, id))?.nome || '';
+  const atualizar = () => {
+    const uso = {};
+    selects.forEach((s) => { if (s.value) uso[s.value] = (uso[s.value] || 0) + 1; });
+    let mudancas = 0, repetidos = 0;
+    selects.forEach((s) => {
+      const tr = s.closest('tr'), aviso = $('.escala-aviso', tr);
+      const mudou = s.value !== s.dataset.original;
+      const dup = s.value && uso[s.value] > 1;
+      if (mudou) mudancas++;
+      if (dup) repetidos++;
+      tr.classList.toggle('mudou', mudou);
+      s.classList.toggle('sel-erro', !!dup);
+      aviso.hidden = !dup;
+      aviso.textContent = dup ? `${nomeDe(s.value)} está em mais de um veículo` : '';
+    });
+    const comMotorista = selects.filter((s) => s.value).length;
+    const livres = motoristas.length - Object.keys(uso).length;
+    $('#escala-resumo').textContent = `${comMotorista} de ${selects.length} veículo(s) com motorista · ${livres} motorista(s) sem veículo`
+      + (mudancas ? ` · ${mudancas} alteração(ões) não salva(s)` : '');
+    $('#escala-salvar').disabled = !mudancas || repetidos > 0;
+    $('#escala-desfazer').disabled = !mudancas;
+  };
+  selects.forEach((s) => (s.onchange = atualizar));
+  $('#escala-desfazer').onclick = () => { selects.forEach((s) => (s.value = s.dataset.original)); atualizar(); };
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const btn = $('#escala-salvar'); btn.disabled = true;
+    try {
+      const n = await rpc('montar_escala', { p: selects.map((s) => ({ veiculo_id: Number(s.closest('tr').dataset.veiculo), motorista_id: s.value || null })) });
+      toast(n ? `Escala salva: ${n} veículo(s) alterado(s)` : 'Nada mudou na escala');
+      render();
+    } catch (ex) { toast(ex.message, true); atualizar(); }
+  };
+  atualizar();
 }
 
 // ------------------------------------------------------------------ relatório mensal (PDF)
@@ -670,7 +761,7 @@ function montarRelatorio(v, ano, mes, lista) {
       } else if (remocao && dIni >= remocao) {
         conteudo = '<span class="rel-vazio">Veículo fora da frota</span>';
       } else {
-        conteudo = '<span class="rel-vazio">Sem responsável registrado</span>';
+        conteudo = '<span class="rel-vazio">Sem motorista</span>';
       }
     }
     linhas.push(`<tr class="${fds ? 'rel-fds' : ''}"><td class="rel-data">${String(dia).padStart(2, '0')}/${String(mes).padStart(2, '0')}</td><td>${semana}</td><td>${conteudo}</td></tr>`);
@@ -854,16 +945,18 @@ async function viewAuditoria(main) {
 async function viewMeuVeiculo(main) {
   const { veiculo: v } = await rpc('painel', {});
   main.innerHTML = `
-    <div class="page-head"><div><h1>Meu veículo</h1><p>Veículo sob sua responsabilidade</p></div></div>
+    <div class="page-head"><div><h1>Carro do dia</h1><p>${esc(hojePorExtenso())}</p></div></div>
     ${v ? `<div class="card"><h2>${placa(v.placa)} &nbsp;${esc(v.marca)} ${esc(v.modelo)}</h2>
       <dl class="kv">
+        ${v.desde ? `<dt>Com você desde</dt><dd>${fmtData(v.desde, true)}</dd>` : ''}
         <dt>Status</dt><dd>${statusBadge(v.status)}</dd>
         <dt>Ano</dt><dd>${esc(v.ano || '—')}</dd>
         <dt>Cor</dt><dd>${esc(v.cor || '—')}</dd>
         <dt>RENAVAM</dt><dd>${esc(v.renavam || '—')}</dd>
         <dt>Quilometragem</dt><dd>${fmtKm(v.km)}</dd>
-      </dl></div>`
-      : '<div class="card empty">Nenhum veículo está sob sua responsabilidade no momento.</div>'}`;
+      </dl>
+      <p class="small muted" style="margin:16px 0 0">O carro pode mudar de um dia para o outro, conforme a escala montada pelo gestor da frota.</p></div>`
+      : '<div class="card empty">Nenhum carro foi escalado para você no momento. Fale com o gestor da frota.</div>'}`;
 }
 
 // ------------------------------------------------------------------ conta

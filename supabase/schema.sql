@@ -53,9 +53,7 @@ create table if not exists public.veiculos (
   criado_em      timestamptz not null default now(),
   removido_em    timestamptz,
   removido_por   uuid references public.usuarios(id),
-  motivo_remocao text,
-  -- Regra central: todo veículo que está na frota tem um motorista responsável
-  constraint veiculo_na_frota_tem_motorista check (removido_em is not null or motorista_id is not null)
+  motivo_remocao text
 );
 
 create table if not exists public.atribuicoes (
@@ -113,6 +111,9 @@ drop function if exists privado.validar_gestor(uuid);
 drop function if exists privado.validar_motorista(uuid, uuid, bigint);
 
 alter table public.veiculos alter column empresa_id set not null;
+-- O motorista do veículo é opcional: a frota é cadastrada antes e a escala é montada depois.
+-- (versões anteriores exigiam motorista em todo veículo da frota)
+alter table public.veiculos drop constraint if exists veiculo_na_frota_tem_motorista;
 do $$
 begin
   if not exists (select 1 from pg_constraint where conname = 'usuario_empresa_conforme_perfil') then
@@ -316,9 +317,7 @@ create or replace function privado.validar_motorista(p_motorista uuid, p_empresa
 language plpgsql stable set search_path = public as $$
 declare m public.usuarios; o_id bigint; o_placa text;
 begin
-  if p_motorista is null then
-    raise exception 'É obrigatório designar o motorista responsável pelo veículo';
-  end if;
+  if p_motorista is null then raise exception 'Selecione o motorista'; end if;
   select * into m from public.usuarios where id = p_motorista;
   if not found or m.perfil <> 'motorista' then raise exception 'Motorista inválido'; end if;
   if m.empresa_id is distinct from p_empresa then raise exception '% não pertence a esta empresa', m.nome; end if;
@@ -354,12 +353,13 @@ begin
   return v;
 end $$;
 
+-- Encerra o responsável atual e (se p_motorista não for null) abre o novo no histórico.
 create or replace function privado.trocar_responsavel(p_veiculo bigint, p_motorista uuid, p_ator uuid, p_obs text) returns void
 language sql set search_path = public as $$
   update public.atribuicoes set fim = now() where veiculo_id = p_veiculo and fim is null;
   update public.veiculos set motorista_id = p_motorista where id = p_veiculo;
   insert into public.atribuicoes (veiculo_id, motorista_id, atribuido_por, observacao)
-  values (p_veiculo, p_motorista, p_ator, p_obs);
+  select p_veiculo, p_motorista, p_ator, p_obs where p_motorista is not null;
 $$;
 
 -- Master gerencia gestores e motoristas de qualquer empresa;
@@ -397,7 +397,9 @@ begin
   if p is null then raise exception 'Seu usuário não tem acesso à plataforma' using errcode = '42501'; end if;
   if p = 'motorista' then
     return jsonb_build_object('veiculo',
-      (select to_jsonb(v) from public.veiculos v where v.motorista_id = auth.uid() and v.removido_em is null));
+      (select to_jsonb(v) || jsonb_build_object('desde',
+                (select max(at.inicio) from public.atribuicoes at where at.veiculo_id = v.id and at.fim is null))
+       from public.veiculos v where v.motorista_id = auth.uid() and v.removido_em is null));
   end if;
   if p <> 'master' then p_empresa := null; end if;
   return jsonb_build_object(
@@ -476,14 +478,21 @@ begin
   if exists (select 1 from public.veiculos where empresa_id = emp and placa = d.placa and removido_em is null) then
     raise exception 'A placa % já está cadastrada na frota desta empresa', d.placa;
   end if;
-  m := privado.validar_motorista(privado.uuid_ou_nulo(p ->> 'motorista_id'), emp, null);
+  -- motorista é opcional no cadastro; se vier, precisa ser válido
+  if privado.uuid_ou_nulo(p ->> 'motorista_id') is not null then
+    m := privado.validar_motorista(privado.uuid_ou_nulo(p ->> 'motorista_id'), emp, null);
+  end if;
 
   insert into public.veiculos (empresa_id, placa, marca, modelo, ano, cor, renavam, km, status, motorista_id)
   values (emp, d.placa, d.marca, d.modelo, d.ano, d.cor, d.renavam, d.km, d.status, m.id)
   returning id into vid;
-  insert into public.atribuicoes (veiculo_id, motorista_id, atribuido_por, observacao)
-  values (vid, m.id, a.id, 'Cadastro do veículo');
-  perform privado.audit(a.id, emp, format('cadastrou o veículo %s com responsável %s', d.placa, m.nome), 'veiculo', vid::text);
+  if m.id is not null then
+    insert into public.atribuicoes (veiculo_id, motorista_id, atribuido_por, observacao)
+    values (vid, m.id, a.id, 'Cadastro do veículo');
+    perform privado.audit(a.id, emp, format('cadastrou o veículo %s com responsável %s', d.placa, m.nome), 'veiculo', vid::text);
+  else
+    perform privado.audit(a.id, emp, format('cadastrou o veículo %s sem motorista', d.placa), 'veiculo', vid::text);
+  end if;
   return vid;
 end $$;
 
@@ -500,10 +509,13 @@ begin
   v := privado.veiculo_editavel(a, p_id);
   d := privado.dados_veiculo(p);
   emp := v.empresa_id;
-  -- Master pode passar o veículo para outra empresa; aí precisa designar um motorista de lá.
+  -- Master pode passar o veículo para outra empresa; o motorista atual (da empresa antiga) sai
+  -- e, opcionalmente, já entra um motorista da nova empresa.
   if a.perfil = 'master' and nova_emp is not null and nova_emp <> v.empresa_id then
     emp := (privado.validar_empresa(nova_emp)).id;
-    m := privado.validar_motorista(privado.uuid_ou_nulo(p ->> 'motorista_id'), emp, v.id);
+    if privado.uuid_ou_nulo(p ->> 'motorista_id') is not null then
+      m := privado.validar_motorista(privado.uuid_ou_nulo(p ->> 'motorista_id'), emp, v.id);
+    end if;
   end if;
   if exists (select 1 from public.veiculos where empresa_id = emp and placa = d.placa and removido_em is null and id <> v.id) then
     raise exception 'A placa % já está cadastrada na frota desta empresa', d.placa;
@@ -512,10 +524,15 @@ begin
   update public.veiculos set empresa_id = emp, placa = d.placa, marca = d.marca, modelo = d.modelo, ano = d.ano,
     cor = d.cor, renavam = d.renavam, km = d.km, status = d.status
   where id = v.id;
-  if m.id is not null then
-    perform privado.trocar_responsavel(v.id, m.id, a.id, 'Transferência de empresa');
+  if emp <> v.empresa_id then
+    if m.id is not null then
+      perform privado.trocar_responsavel(v.id, m.id, a.id, 'Transferência de empresa');
+    else
+      perform privado.trocar_responsavel(v.id, null, a.id, null);
+    end if;
     perform privado.audit(a.id, v.empresa_id, format('transferiu o veículo %s para outra empresa', d.placa), 'veiculo', v.id::text);
-    perform privado.audit(a.id, emp, format('recebeu o veículo %s por transferência, responsável %s', d.placa, m.nome), 'veiculo', v.id::text);
+    perform privado.audit(a.id, emp, format('recebeu o veículo %s por transferência, %s', d.placa,
+      coalesce('responsável ' || m.nome, 'sem motorista')), 'veiculo', v.id::text);
   else
     perform privado.audit(a.id, emp, format('editou o veículo %s', d.placa), 'veiculo', v.id::text);
   end if;
@@ -533,6 +550,81 @@ begin
   m := privado.validar_motorista(p_motorista_id, v.empresa_id, v.id);
   perform privado.trocar_responsavel(v.id, m.id, a.id, nullif(left(btrim(p_observacao), 300), ''));
   perform privado.audit(a.id, v.empresa_id, format('designou %s como responsável pelo veículo %s', m.nome, v.placa), 'veiculo', v.id::text);
+end $$;
+
+-- Escala do dia: recebe a lista de veículos de UMA empresa com o motorista de cada um
+-- ([{"veiculo_id": 1, "motorista_id": "uuid" | null}, ...]) e aplica tudo de uma vez.
+-- Permite trocar motoristas entre veículos e deixar veículos sem motorista.
+-- Tudo ou nada: se um item for inválido, nenhuma mudança é gravada. Retorna quantos veículos mudaram.
+create or replace function public.montar_escala(p jsonb) returns int
+language plpgsql security definer set search_path = public as $$
+declare
+  a public.usuarios := privado.ator(auth.uid());
+  item jsonb;
+  v public.veiculos;
+  m public.usuarios;
+  novo uuid;
+  emp bigint;
+  mudou int := 0;
+  nome_antigo text;
+begin
+  if a.perfil not in ('master', 'gestor') then raise exception 'Sem permissão para esta ação' using errcode = '42501'; end if;
+  if jsonb_typeof(p) is distinct from 'array' or jsonb_array_length(p) = 0 then raise exception 'A escala está vazia'; end if;
+  if exists (select 1 from jsonb_array_elements(p) e group by e ->> 'veiculo_id' having count(*) > 1) then
+    raise exception 'Veículo repetido na escala';
+  end if;
+  select u.nome into nome_antigo
+  from jsonb_array_elements(p) e join public.usuarios u on u.id = privado.uuid_ou_nulo(e ->> 'motorista_id')
+  group by u.id, u.nome having count(*) > 1 limit 1;
+  if found then raise exception '% foi escalado(a) em mais de um veículo', nome_antigo; end if;
+
+  -- 1ª passada: confere os veículos e libera quem sai de cada um
+  for item in select * from jsonb_array_elements(p) loop
+    v := privado.veiculo_editavel(a, privado.id_ou_nulo(item ->> 'veiculo_id'));
+    if emp is null then emp := v.empresa_id;
+    elsif emp <> v.empresa_id then raise exception 'A escala é montada para uma empresa por vez'; end if;
+    novo := privado.uuid_ou_nulo(item ->> 'motorista_id');
+    if v.motorista_id is not null and v.motorista_id is distinct from novo then
+      update public.atribuicoes set fim = now() where veiculo_id = v.id and fim is null;
+      update public.veiculos set motorista_id = null where id = v.id;
+      if novo is null then
+        select nome into nome_antigo from public.usuarios where id = v.motorista_id;
+        perform privado.audit(a.id, v.empresa_id, format('escala: retirou %s do veículo %s', nome_antigo, v.placa), 'veiculo', v.id::text);
+        mudou := mudou + 1;
+      end if;
+    end if;
+  end loop;
+
+  -- 2ª passada: coloca os novos motoristas
+  for item in select * from jsonb_array_elements(p) loop
+    select * into v from public.veiculos where id = privado.id_ou_nulo(item ->> 'veiculo_id');
+    novo := privado.uuid_ou_nulo(item ->> 'motorista_id');
+    if novo is not null and v.motorista_id is distinct from novo then
+      m := privado.validar_motorista(novo, v.empresa_id, v.id);
+      perform privado.trocar_responsavel(v.id, m.id, a.id, 'Escala do dia');
+      perform privado.audit(a.id, v.empresa_id, format('escala: %s no veículo %s', m.nome, v.placa), 'veiculo', v.id::text);
+      mudou := mudou + 1;
+    end if;
+  end loop;
+  return mudou;
+end $$;
+
+-- Deixa o veículo sem motorista (ex.: fim do turno/escala). O histórico registra até quando ele foi o responsável.
+create or replace function public.retirar_motorista(p_veiculo_id bigint, p_observacao text default null) returns void
+language plpgsql security definer set search_path = public as $$
+declare
+  a public.usuarios := privado.ator(auth.uid());
+  v public.veiculos;
+  nome_motorista text;
+begin
+  v := privado.veiculo_editavel(a, p_veiculo_id);
+  if v.motorista_id is null then raise exception 'O veículo % já está sem motorista', v.placa; end if;
+  select nome into nome_motorista from public.usuarios where id = v.motorista_id;
+  update public.atribuicoes set fim = now(),
+    observacao = concat_ws(' · ', observacao, 'Retirado: ' || nullif(left(btrim(p_observacao), 300), ''))
+  where veiculo_id = v.id and fim is null;
+  update public.veiculos set motorista_id = null where id = v.id;
+  perform privado.audit(a.id, v.empresa_id, format('retirou %s do veículo %s', nome_motorista, v.placa), 'veiculo', v.id::text);
 end $$;
 
 create or replace function public.remover_veiculo(p_id bigint, p_motivo text default null) returns void
@@ -623,7 +715,7 @@ begin
     v_empresa := (privado.validar_empresa(v_nova_empresa)).id;
     select placa into v_placa from public.veiculos where motorista_id = t.id and removido_em is null;
     if found then
-      raise exception 'O motorista é responsável pelo veículo %. Designe outro motorista para ele antes de trocar de empresa.', v_placa;
+      raise exception 'O motorista é responsável pelo veículo %. Retire-o do veículo antes de trocar de empresa.', v_placa;
     end if;
   end if;
   if mot and privado.txt(p, 'cnh', 20) is null then raise exception 'CNH é obrigatória para motoristas'; end if;
@@ -650,7 +742,7 @@ begin
   if t.perfil = 'motorista' then
     select placa into v_placa from public.veiculos where motorista_id = t.id and removido_em is null;
     if found then
-      raise exception '% é responsável pelo veículo %. Designe outro motorista para o veículo antes de desativar.', t.nome, v_placa;
+      raise exception '% é responsável pelo veículo %. Retire-o do veículo antes de desativar.', t.nome, v_placa;
     end if;
   end if;
   update public.usuarios set ativo = false where id = t.id;
@@ -683,11 +775,11 @@ revoke all on all functions in schema privado from public;
 revoke all on function public.perfil_atual(), public.minha_empresa(), public.painel(bigint),
   public.salvar_empresa(bigint, jsonb), public.definir_status_empresa(bigint, boolean),
   public.cadastrar_veiculo(jsonb), public.editar_veiculo(bigint, jsonb), public.designar_motorista(bigint, uuid, text),
-  public.remover_veiculo(bigint, text), public.atualizar_meus_dados(text, text) from public, anon;
+  public.retirar_motorista(bigint, text), public.montar_escala(jsonb), public.remover_veiculo(bigint, text), public.atualizar_meus_dados(text, text) from public, anon;
 grant execute on function public.perfil_atual(), public.minha_empresa(), public.painel(bigint),
   public.salvar_empresa(bigint, jsonb), public.definir_status_empresa(bigint, boolean),
   public.cadastrar_veiculo(jsonb), public.editar_veiculo(bigint, jsonb), public.designar_motorista(bigint, uuid, text),
-  public.remover_veiculo(bigint, text), public.atualizar_meus_dados(text, text) to authenticated;
+  public.retirar_motorista(bigint, text), public.montar_escala(jsonb), public.remover_veiculo(bigint, text), public.atualizar_meus_dados(text, text) to authenticated;
 
 -- Gestão de usuários: só a Edge Function (service_role)
 revoke all on function public.admin_registrar_usuario(uuid, uuid, jsonb), public.admin_editar_usuario(uuid, uuid, jsonb),

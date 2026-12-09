@@ -298,6 +298,13 @@ td.empty { text-align: center; padding: var(--s6) var(--s4); }
 .toolbar input:not([type=checkbox]), .toolbar select { max-width: 320px; }
 .toolbar label { display: inline-flex; align-items: center; gap: var(--s2); color: var(--muted); font-size: 13px; cursor: pointer; }
 
+/* escala do dia */
+.toolbar-fim { margin-left: auto; display: inline-flex; gap: var(--s2); flex-wrap: wrap; }
+.escala-sel { min-width: 220px; max-width: 340px; }
+.sel-erro, .sel-erro:hover { border-color: var(--danger) !important; }
+.escala-aviso { color: var(--danger-text); margin-top: var(--s1); }
+tbody tr.mudou td, tbody tr.mudou:hover td { background: var(--primary-soft); }
+
 /* ---------------------------------------------------------------- dados */
 .muted { color: var(--muted); }
 .small { font-size: 12px; }

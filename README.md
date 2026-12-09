@@ -10,18 +10,20 @@ Plataforma web de gestão de frotas.
 | Perfil | O que pode fazer |
 |---|---|
 | **Master** (você) | Cadastra **empresas** (clientes) e pode suspender ou reativar o acesso de cada uma. Cria os logins dos gestores de cada empresa, vê e gerencia veículos, motoristas e auditoria de **todas** as empresas (com filtro por empresa), vincula veículos a uma empresa e transfere veículos e motoristas entre empresas. |
-| **Gestor de frota** | Vê **só a própria empresa**. Cadastra e remove veículos, cria os logins dos motoristas e **designa o motorista responsável por cada veículo**. Uma empresa pode ter vários gestores, e todos veem a frota inteira dela. |
+| **Gestor de frota** | Vê **só a própria empresa**. Cadastra e remove veículos, cria os logins dos motoristas e **monta a escala do dia** (qual motorista fica com qual veículo). Uma empresa pode ter vários gestores, e todos veem a frota inteira dela. |
 | **Motorista** | Entra e vê o veículo sob sua responsabilidade. Pode trocar a própria senha. |
 
 ## Regras de negócio (garantidas pelo banco)
 
 - **Isolamento entre empresas**: o próprio banco (Row Level Security) só entrega a cada usuário os dados da empresa dele, mesmo que alguém tente acessar a API direto.
 - **Empresa suspensa**: todos os usuários dela perdem o acesso na hora; os dados ficam guardados.
-- **Todo veículo precisa de um motorista responsável**: não dá para cadastrar sem designar um, e o próprio banco recusa veículo na frota sem motorista.
-- O motorista designado precisa ser da mesma empresa do veículo, estar ativo e não ser responsável por outro veículo.
+- **Veículo pode ficar sem motorista**: cadastre a frota primeiro e escale os motoristas depois.
+- **Escala do dia** (menu do master e do gestor): uma linha por veículo com o motorista de cada um; troque motoristas entre veículos e salve tudo de uma vez. O motorista continua no veículo até a escala mudar.
+- O **motorista** vê o **Carro do dia**: o veículo com ele agora e desde quando.
+- O motorista escalado precisa ser da mesma empresa do veículo, estar ativo e estar em um só veículo por vez.
 - A placa é única dentro de cada empresa.
 - Um motorista com veículo não pode ser desativado nem mudar de empresa: antes, designe outro motorista para o veículo.
-- Ao transferir um veículo para outra empresa, o master precisa designar um motorista de lá.
+- Ao transferir um veículo para outra empresa, o motorista atual sai; o master pode já escolher um motorista da nova empresa.
 - Veículo removido sai da frota, mas o histórico fica guardado (tela **Removidos**).
 - Toda troca de responsável fica no **histórico do veículo**; toda ação fica na **auditoria**, com a empresa (só o master vê).
 - **Modo escuro**: botão na barra lateral (e na tela de login). A escolha fica salva no navegador; sem escolha, segue o tema do sistema.
@@ -99,7 +101,7 @@ window.APP_CONFIG = {
 1. Entre com o seu e-mail e senha de master.
 2. Em **Empresas**, cadastre cada cliente.
 3. Em **Gestores**, cadastre o gestor de cada empresa (escolha a empresa, o nome, o e-mail e a senha inicial). O login é criado na hora; passe o e-mail e a senha para a pessoa.
-4. O gestor entra e cadastra os **Motoristas** e os **Veículos** da empresa dele, sempre escolhendo o motorista responsável.
+4. O gestor entra e cadastra os **Motoristas** e os **Veículos** da empresa dele, e monta a **Escala do dia**.
 5. No topo do menu, o seletor **Empresa** filtra todas as telas por empresa (ou mostra todas).
 
 ### Atualizar o banco depois de uma nova versão
