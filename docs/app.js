@@ -171,7 +171,7 @@ function renderSetup() {
   $('#app').innerHTML = `
     <div class="login-wrap">${botaoTema('tema-flutuante')}
       <div class="login-card setup">
-        <h1>${LOGO}Gestão de Frotas</h1>
+        <h1>${LOGO}Gestão da Escala</h1>
         <p>Falta conectar o site ao seu projeto Supabase.</p>
         <ol>
           <li>Abra o arquivo <code>docs/config.js</code> no repositório.</li>
@@ -189,7 +189,7 @@ function renderLogin(aviso = '') {
   $('#app').innerHTML = `
     <div class="login-wrap">${botaoTema('tema-flutuante')}
       <form class="login-card" id="login">
-        <h1>${LOGO}Gestão de Frotas</h1>
+        <h1>${LOGO}Gestão da Escala</h1>
         <p>Entre com sua conta para continuar</p>
         <div class="error" ${aviso ? '' : 'hidden'}>${esc(aviso)}</div>
         ${field('E-mail', input('email', '', 'type="email" autocomplete="username" required'))}
@@ -293,7 +293,7 @@ async function render() {
       $('#app').innerHTML = `
         <div class="layout">
           <aside class="sidebar">
-            <div class="brand">${LOGO}<span>Gestão de Frotas</span></div>
+            <div class="brand">${LOGO}<span>Gestão da Escala</span></div>
             <div class="empresa-box"></div>
             <nav class="nav"></nav>
             <div class="me"><div><strong></strong><span class="perfil"></span></div><div class="me-acoes">${botaoTema()}<button class="btn btn-ghost btn-sm" id="sair">Sair</button></div></div>
@@ -777,7 +777,7 @@ function montarRelatorio(v, ano, mes, lista) {
   $('#print-root').innerHTML = `
     <article class="relatorio">
       <header class="rel-topo">
-        <div class="rel-marca">${LOGO}<div><strong>Gestão de Frotas</strong>${empresa ? `<div>${esc(empresa)}</div>` : ''}</div></div>
+        <div class="rel-marca">${LOGO}<div><strong>Gestão da Escala</strong>${empresa ? `<div>${esc(empresa)}</div>` : ''}</div></div>
         <div class="rel-emissao">Emitido em ${fmtData(agora.toISOString(), true)}<br>por ${esc(state.user?.nome || '')}</div>
       </header>
       <h1>Relatório mensal de motorista responsável</h1>

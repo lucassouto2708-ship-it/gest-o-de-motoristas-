@@ -1,4 +1,4 @@
-# Gestão de Frotas
+# Gestão da Escala
 
 Plataforma web de gestão de frotas.
 
